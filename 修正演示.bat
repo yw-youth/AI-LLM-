@@ -9,7 +9,7 @@ set "PY=python"
 where python >nul 2>nul
 if errorlevel 1 set "PY=py"
 
-echo === Interactive revise demo: C1 22pF -> 100nF ===
+echo === Interactive revise demo: C1 22pF to 100nF ===
 echo.
 %PY% src\pipeline.py "Arduino minimal system board" --revise "C1 to 100nF"
 echo.
