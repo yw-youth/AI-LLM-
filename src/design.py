@@ -215,7 +215,9 @@ def mock_revise(bom: dict, instruction: str) -> dict:
     返回后由 pipeline 比对，发现未授权改动就回退。
     """
     new = copy.deepcopy(bom)
-    m = re.search(r"([RCYULDJQ]\d+)[^0-9]{0,6}(?:换成|改为|改成)\s*([0-9.]+\s*[a-zA-ZμΩ]+)", instruction)
+    # "换成/改为/改成"与英文 "to"（如 "C1 to 100nF"）都认：.bat 脚本内容必须 ASCII，
+    # 双击入口只能传英文修正指令，解析不能只认中文动词。
+    m = re.search(r"([RCYULDJQ]\d+)[^0-9]{0,6}(?:换成|改为|改成|to|->)\s*([0-9.]+\s*[a-zA-ZμΩ]+)", instruction)
     if not m:
         return new
     ref, value = m.group(1), m.group(2)
