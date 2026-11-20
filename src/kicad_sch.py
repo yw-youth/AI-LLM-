@@ -226,6 +226,98 @@ def _sym_conn(name: str, count: int) -> str:
     )"""
 
 
+# ---------------------------------------------------------------- 电源符号
+#
+# 为什么不用纯文字标签表示电源：标签只是"线端的一段文字"，读图人第一眼看不出
+# 这根线接到哪里——正是用户反馈"有些线都没连上一样"的主因。KiCad 的电源符号
+# （↑ 箭头 / GND 三横杠）是行业通用的"接到电源轨"记号，同名符号隐式同网，
+# 电气语义和视觉语义一次到位。
+
+def _sym_power_rail(name: str) -> str:
+    """正电源轨符号：竖线上端一个箭头，连接点在原点。"""
+    base = name.split(":")[-1]
+    return f"""    (symbol "{name}" (power) (pin_numbers hide) (pin_names (offset 0) hide)
+      (exclude_from_sim no) (in_bom yes) (on_board yes)
+      (property "Reference" "#PWR" (at 0 -6.35 0) (effects (font (size 1.27 1.27)) hide))
+      (property "Value" "{base}" (at 0 3.81 0) (effects (font (size 1.27 1.27))))
+      (property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+      (property "Datasheet" "~" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+      (symbol "{base}_0_1"
+        (polyline (pts (xy 0 0) (xy 0 2.54))
+          (stroke (width 0.254) (type default)) (fill (type none)))
+        (polyline (pts (xy -0.762 1.27) (xy 0 2.54))
+          (stroke (width 0.254) (type default)) (fill (type none)))
+        (polyline (pts (xy 0.762 1.27) (xy 0 2.54))
+          (stroke (width 0.254) (type default)) (fill (type none)))
+      )
+      (symbol "{base}_1_1"
+        (pin power_in line (at 0 0 90) (length 0)
+          (name "" (effects (font (size 1.27 1.27))))
+          (number "1" (effects (font (size 1.27 1.27)))))
+      )
+    )"""
+
+
+def _sym_power_gnd(name: str) -> str:
+    """地符号：原点向下三条渐短的横杠，连接点在原点。"""
+    base = name.split(":")[-1]
+    return f"""    (symbol "{name}" (power) (pin_numbers hide) (pin_names (offset 0) hide)
+      (exclude_from_sim no) (in_bom yes) (on_board yes)
+      (property "Reference" "#PWR" (at 0 6.35 0) (effects (font (size 1.27 1.27)) hide))
+      (property "Value" "{base}" (at 0 -4.445 0) (effects (font (size 1.27 1.27))))
+      (property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+      (property "Datasheet" "~" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+      (symbol "{base}_0_1"
+        (polyline (pts (xy -1.905 0) (xy 1.905 0))
+          (stroke (width 0.254) (type default)) (fill (type none)))
+        (polyline (pts (xy -1.27 -1.27) (xy 1.27 -1.27))
+          (stroke (width 0.254) (type default)) (fill (type none)))
+        (polyline (pts (xy -0.635 -2.54) (xy 0.635 -2.54))
+          (stroke (width 0.254) (type default)) (fill (type none)))
+      )
+      (symbol "{base}_1_1"
+        (pin power_in line (at 0 0 90) (length 0)
+          (name "" (effects (font (size 1.27 1.27))))
+          (number "1" (effects (font (size 1.27 1.27)))))
+      )
+    )"""
+
+
+def _sym_pwr_flag(name: str) -> str:
+    """PWR_FLAG：告诉 ERC "电源是从这里进来的"。
+
+    连接器全部是无源脚，KiCad 看不到驱动来源，每个电源网必须挂一面旗，
+    否则 ERC 报 power_pin_not_driven。定义照抄官方 power:PWR_FLAG（v8 字段风格）。
+    """
+    base = name.split(":")[-1]
+    return f"""    (symbol "{name}" (power) (pin_numbers hide) (pin_names (offset 0) hide)
+      (exclude_from_sim no) (in_bom yes) (on_board yes)
+      (property "Reference" "#FLG" (at 0 1.905 0) (effects (font (size 1.27 1.27)) hide))
+      (property "Value" "{base}" (at 0 3.81 0) (effects (font (size 1.27 1.27))))
+      (property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+      (property "Datasheet" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+      (symbol "{base}_0_1"
+        (polyline (pts (xy 0 0) (xy 0 1.27) (xy -1.016 1.905) (xy 0 2.54) (xy 1.016 1.905) (xy 0 1.27))
+          (stroke (width 0) (type default)) (fill (type none)))
+      )
+      (symbol "{base}_1_1"
+        (pin power_out line (at 0 0 90) (length 0)
+          (name "" (effects (font (size 1.27 1.27))))
+          (number "1" (effects (font (size 1.27 1.27)))))
+      )
+    )"""
+
+
+def _is_power_net(name: str) -> bool:
+    """网络名长得像电源轨，就用电源符号画。"""
+    u = (name or "").upper()
+    return u.startswith("+") or u in ("GND", "VSS", "AGND", "DGND", "VCC", "VDD", "AVCC", "VEE")
+
+
+def _is_ground_net(name: str) -> bool:
+    return (name or "").upper() in ("GND", "VSS", "AGND", "DGND")
+
+
 # ---------------------------------------------------------------- 有名字的 IC 符号
 
 def _side_of(name: str) -> str:
@@ -403,15 +495,17 @@ def _layout(draw: list[tuple[dict, str, list[str], dict[str, str]]],
         if _side_of(nm) == "top" and (a_ref, num) in _PIN_TO_NET
     }
 
-    clocks, conns, decoup, right_items = [], [], [], []
+    xtal_caps, crystals, conns, decoup, right_items = [], [], [], [], []
     for entry in draw:
         ref = entry[0]["ref"]
         if ref == a_ref:
             continue
         prefix = "".join(ch for ch in ref if ch.isalpha()).upper()
         nets = {_PIN_TO_NET[k] for k in _PIN_TO_NET if k[0] == ref}
-        if ref in clock_refs or (prefix == "C" and nets & xtal_nets):
-            clocks.append(entry)          # 晶振 + 负载电容：一簇
+        if prefix == "C" and nets & xtal_nets:
+            xtal_caps.append(entry)       # 负载电容：跟晶振一簇，排成一列
+        elif ref in clock_refs:
+            crystals.append(entry)        # 晶振本体：横向离开电容一列（原因见下）
         elif prefix == "C" and nets & anchor_power_nets:
             decoup.append(entry)          # 去耦：排到芯片正上方
         elif prefix == "J":
@@ -429,7 +523,10 @@ def _layout(draw: list[tuple[dict, str, list[str], dict[str, str]]],
         """
         if not items:
             return
-        gap = 10.16
+        # 间距 17.78 的由来：电源符号+文字向下伸出包围盒约 6mm，下一颗器件的
+        # 电源箭头+文字向上伸约 8mm——间距 10.16 时 DHT11 的 GND 文字正好压在
+        # C1 的 +5V 箭头上（ESP32 板实测），留足一臂之力才不叠字。
+        gap = 17.78
         heights = [2 * sizes[e[0]["ref"]][1] for e in items]
         total_h = sum(heights) + gap * (len(items) - 1)
         y = -total_h / 2
@@ -440,9 +537,20 @@ def _layout(draw: list[tuple[dict, str, list[str], dict[str, str]]],
     def col_half_w(items) -> float:
         return max([sizes[e[0]["ref"]][0] for e in items] + [0.0])
 
-    clock_x = -(a_hw + COL_GAP + col_half_w(clocks))
-    stack(clocks, clock_x)
-    conn_x = clock_x - col_half_w(clocks) - COL_GAP - col_half_w(conns)
+    cap_hw = col_half_w(xtal_caps)
+    clock_x = -(a_hw + COL_GAP + cap_hw)
+    stack(xtal_caps, clock_x)
+    # 晶振横向离开电容一列：挤在同一竖列时，XTAL1/XTAL2 两条干线只能在列内
+    # 互相抢道，画出来两线十字交叉、看着像短路（用户反馈"线怎么是交叉的"）。
+    # 左移之后自然形成教科书画法：两条横干线从芯片伸过来，Y1 两脚分别接上下
+    # 两条干线，C1/C2 从干线上垂下来，全程零交叉。
+    x_cursor = clock_x - cap_hw - 10.16
+    for entry in crystals:
+        hw, _hh = sizes[entry[0]["ref"]]
+        x_cursor -= hw
+        pos[entry[0]["ref"]] = (_snap(x_cursor), 0.0)
+        x_cursor -= hw + 5.08
+    conn_x = x_cursor - COL_GAP - col_half_w(conns)
     stack(conns, conn_x if conns else 0.0)
     # 右侧多于 4 个器件就分两列：单列堆 7 个会把图拉成一竖条，图幅被迫升到 A2
     if len(right_items) > 4:
@@ -454,9 +562,11 @@ def _layout(draw: list[tuple[dict, str, list[str], dict[str, str]]],
     else:
         stack(right_items, a_hw + COL_GAP + col_half_w(right_items))
 
-    # 去耦电容横排贴在主控上方：这是"去耦"这个动作在图纸上的固定画法
+    # 去耦电容横排贴在主控上方：这是"去耦"这个动作在图纸上的固定画法。
+    # 行距要给足：芯片电源脚的 +5V 箭头/文字向上占约 11mm，太近会跟电容的
+    # GND 符号文字撞在一起（C4 压着 U1.6 就是这么叠上的）。
     if decoup:
-        row_y = -(a_hh + 22.86)
+        row_y = -(a_hh + 30.48)
         step = 15.24
         x0 = -((len(decoup) - 1) * step) / 2
         for i, entry in enumerate(decoup):
@@ -523,6 +633,48 @@ def _seg_hits_rect(x1, y1, x2, y2, rect) -> bool:
     return False
 
 
+def _seg_in_rect(x1, y1, x2, y2, rect) -> bool:
+    """线段是否**严格穿过**矩形内部（贴边、端点搭边都不算）。
+
+    与 _seg_hits_rect 的区别：那是"别人的包围盒"，宁可错杀；这是"自家器件的
+    图形本体"，只有真的从符号图形中间穿过去才违规——导线贴着自家引脚走是常态。
+    """
+    rx1, ry1, rx2, ry2 = rect
+    if abs(y1 - y2) < 1e-6:  # 水平
+        if not (ry1 < y1 < ry2):
+            return False
+        return max(x1, x2) > rx1 and min(x1, x2) < rx2
+    if abs(x1 - x2) < 1e-6:  # 垂直
+        if not (rx1 < x1 < rx2):
+            return False
+        return max(y1, y2) > ry1 and min(y1, y2) < ry2
+    return False
+
+
+def _body_rect(kind: str, cx: float, cy: float,
+               numbers: list[str], names: dict[str, str]) -> tuple[float, float, float, float]:
+    """器件图形本体的紧凑矩形（不含引脚伸出段），图纸坐标（Y 向下）。
+
+    为什么按器件种类分开写而不从包围盒缩出来：包围盒把引脚长度也算进去了，
+    缩不回图形本体。本体检查是为了拦"导线从电容极板/晶振符号中间穿过去"
+    这种电气正确但读图误导的画法（晶振簇的 XTAL1 干线就踩过）。
+    """
+    if kind == "RES":
+        return (cx - 1.016, cy - 2.54, cx + 1.016, cy + 2.54)
+    if kind == "CAP":
+        return (cx - 2.032, cy - 0.762, cx + 2.032, cy + 0.762)
+    if kind == "XTAL":
+        return (cx - 2.54, cy - 1.778, cx + 2.54, cy + 1.778)
+    if kind == "LED":
+        return (cx - 1.524, cy - 1.524, cx + 1.524, cy + 1.524)
+    if kind == "CONN":
+        count = _conn_count(numbers)
+        hh = max(_snap((count - 1) * 2.54 / 2 + 2.54), 3.81)
+        return (cx - 2.54, cy - hh, cx + 2.54, cy + hh)
+    hw, hh, _offs = _ic_geometry(numbers, names or {})
+    return (cx - hw, cy - hh, cx + hw, cy + hh)
+
+
 def _pt_on_seg(px: float, py: float, seg) -> bool:
     """点是否落在线段上（含端点）。"""
     x1, y1, x2, y2 = seg
@@ -569,7 +721,8 @@ def _segs_cross(a, b) -> bool:
 def _route_net(points: list[tuple[float, float, int, str]],
                boxes: dict[str, tuple[float, float, float, float]],
                used: list[tuple[float, float, float, float]] = (),
-               blocked: list[tuple[float, float]] = ()):
+               blocked: list[tuple[float, float]] = (),
+               bodies: dict[str, tuple[float, float, float, float]] | None = None):
     """给一个网络布线，返回 (segments, junctions)；走不通返回 None。
 
     策略：所有引脚先沿自己的朝向逃出一小段，然后找一条水平或垂直的"干线"把它们串起来。
@@ -579,6 +732,8 @@ def _route_net(points: list[tuple[float, float, int, str]],
     - used：本网络任何一段与之共线重叠或端点搭接，就会被 KiCad 判成连通（并网）；
     - blocked：线正好穿过别人的引脚尖同样会连上，而这偏偏落在包围盒边界上，
       只靠矩形检查漏得掉。两个网络悄悄并成一个，ERC 是查不出来的。
+    bodies 是各家器件的图形本体矩形：**本网络的**导线也不许从自家符号图形中间
+    穿过去（引脚在上、干线在下的电容就是这么被横穿的），电气没错但读图误导。
     """
     if len(points) < 2:
         return None
@@ -625,6 +780,12 @@ def _route_net(points: list[tuple[float, float, int, str]],
                 if ref in own:
                     continue
                 if _seg_hits_rect(x1, y1, x2, y2, rect):
+                    hits += 1
+            # 自家器件也不能真的穿过图形本体：包围盒豁免只豁免引脚长度那一圈，
+            # 符号本身（极板/晶体块/芯片矩形）被横穿照样让人误读
+            for ref in own:
+                rect = (bodies or {}).get(ref)
+                if rect and _seg_in_rect(x1, y1, x2, y2, rect):
                     hits += 1
             # 与其它网络的已有线搭上 = 会把两个网并成一个，电气错误，权重比压器件更高
             for other in used:
@@ -802,6 +963,7 @@ def build(bom: dict, netlist: dict, meta: dict | None = None) -> str:
 
     body: list[str] = []
     boxes: dict[str, tuple[float, float, float, float]] = {}
+    bodies: dict[str, tuple[float, float, float, float]] = {}
     pin_pts: dict[tuple[str, str], tuple[float, float, int]] = {}
 
     for item, kind, numbers, names in draw:
@@ -845,6 +1007,7 @@ def build(bom: dict, netlist: dict, meta: dict | None = None) -> str:
         half_w, half_h = _symbol_size(kind, numbers, names)
         boxes[ref] = (cx - half_w - PIN_LEN, cy - half_h - PIN_LEN,
                       cx + half_w + PIN_LEN, cy + half_h + PIN_LEN)
+        bodies[ref] = _body_rect(kind, cx, cy, numbers, names)
 
         offsets = _pin_offsets(kind, numbers, names)
         for num in numbers:
@@ -869,6 +1032,12 @@ def build(bom: dict, netlist: dict, meta: dict | None = None) -> str:
     # 之前这里复用了外层循环残留的 kind，CONN 的 2.54 引出量会串到所有器件上
     kind_of: dict[str, str] = {item["ref"]: k for item, k, _, _ in draw}
 
+    # 电源符号的去重缓存与 #PWR / #FLG 参考号计数（KiCad 要求参考号唯一）
+    pwr_lib_cache: set[str] = set()
+    pwr_seq = 0
+    flg_seq = 0
+    flag_pts: list[tuple[float, float]] = []  # 已放旗子的位置（跨网络避让）
+
     # 先布"器件少、跨距短"的网：它们的走线选择余地最小，越晚布越容易被别人占掉通道
     route_order = sorted(
         (n for n, p in _NET_PINS.items() if 2 <= len(p) <= 3),
@@ -884,7 +1053,7 @@ def build(bom: dict, netlist: dict, meta: dict | None = None) -> str:
         blocked = [(pin_pts[k][0], pin_pts[k][1]) for k in pin_pts
                    if _PIN_TO_NET.get(k) != net_name]
         guard = used_segs + [seg for seg, owner in reserved if owner not in mine]
-        res = _route_net(pts, boxes, guard, blocked)
+        res = _route_net(pts, boxes, guard, blocked, bodies)
         if not res:
             continue
         segs, junctions = res
@@ -924,6 +1093,111 @@ def build(bom: dict, netlist: dict, meta: dict | None = None) -> str:
 
     for net_name, pins in _NET_PINS.items():
         if net_name in routed:
+            continue
+        # 电源网络用电源符号（箭头/地杠）而不是文字标签：标签只是线端的文字，
+        # 读图人看不出接到哪；电源符号是"接电源轨"的通用记号，同名符号隐式同网。
+        # 引脚名必须等于网络名——KiCad 正是用电源引脚的名字给隐式全局网络命名的。
+        if _is_power_net(net_name):
+            stub_ends: list[tuple[str, float, float]] = []
+            for (ref, num) in pins:
+                if (ref, num) not in pin_pts:
+                    continue
+                gx, gy, ang = pin_pts[(ref, num)]
+                dx, dy = {0: (-1.0, 0.0), 180: (1.0, 0.0), 90: (0.0, 1.0), 270: (0.0, -1.0)}[ang]
+                stub = 5.08 if dy != 0 else 2.54
+                ex, ey = gx + dx * stub, gy + dy * stub
+                stub_ends.append((ref, ex, ey))
+                wire_lines.append(
+                    f"""  (wire (pts (xy {_n(gx)} {_n(gy)}) (xy {_n(ex)} {_n(ey)}))
+    (stroke (width 0) (type default))
+    (uuid "{_uid('stub', ref, num, net_name)}")
+  )"""
+                )
+                gnd = _is_ground_net(net_name)
+                lib_id = f"pcbagent:{net_name}"
+                if lib_id not in pwr_lib_cache:
+                    # 库符号名必须带库前缀（与 lib_name_for 同一规则），否则实例
+                    # 解析不到符号，ERC 里引脚名全是 "???"
+                    full = f"pcbagent:{net_name}"
+                    lib_defs.append(_sym_power_gnd(full) if gnd else _sym_power_rail(full))
+                    pwr_lib_cache.add(lib_id)
+                pwr_seq += 1
+                pref = f"#PWR{pwr_seq:02d}"
+                # 符号文字放在图形外侧：箭头符号文字在上方，地杠符号文字在下方
+                val_x, val_y = ex, ey - 4.318 if not gnd else ey + 4.445
+                wire_lines.append(
+                    f"""  (symbol (lib_id "{lib_id}") (at {_n(ex)} {_n(ey)} 0) (unit 1)
+    (in_bom yes) (on_board yes) (dnp no)
+    (uuid "{_uid('pwr', ref, num, net_name)}")
+    (property "Reference" "{pref}" (at {_n(ex)} {_n(ey)} 0)
+      (effects (font (size 1.27 1.27)) hide))
+    (property "Value" "{net_name}" (at {_n(val_x)} {_n(val_y)} 0)
+      (effects (font (size 1.27 1.27))))
+    (property "Footprint" "" (at {_n(ex)} {_n(ey)} 0)
+      (effects (font (size 1.27 1.27)) hide))
+    (property "Datasheet" "~" (at {_n(ex)} {_n(ey)} 0)
+      (effects (font (size 1.27 1.27)) hide))
+    (pin "1" (uuid "{_uid('pwrpin', ref, num, net_name)}"))
+    (instances
+      (project "{project}"
+        (path "/{sch_uuid}" (reference "{pref}") (unit 1))))
+  )"""
+                )
+            # PWR_FLAG：连接器是无源脚，KiCad 看不出"电从哪来"，每个电源网
+            # 挂一面旗 ERC 才不报 power_pin_not_driven（官方推荐做法）。
+            # 旗子用一小段导线接到某个符号旁：优先连接器脚（电源入口），
+            # 但两个旗子/符号挤在一起会互相压字，所以按"周围最空"选锚点。
+            if stub_ends:
+                others = [e for e in stub_ends]
+
+                def _iso(e: tuple[str, float, float]) -> float:
+                    return min([max(abs(e[1] - o[1]), abs(e[2] - o[2]))
+                                for o in others if o is not e] + [99.0])
+
+                cands = sorted(stub_ends, key=lambda e: (not e[0].upper().startswith("J"), -_iso(e)))
+                ax = ay = 0.0
+                for cand in cands:
+                    _r, cx0, cy0 = cand
+                    fx0, fy0 = cx0 + 3.81, cy0
+                    # 旗子位置要跟**所有网络**已放的旗子拉开距离：
+                    # +5V 和 GND 的旗若都挤在连接器旁会叠成一坨
+                    if all(max(abs(fx0 - px), abs(fy0 - py)) >= 7.62 for px, py in flag_pts):
+                        ax, ay = cx0, cy0
+                        flag_pts.append((fx0, fy0))
+                        break
+                else:
+                    _r, ax, ay = stub_ends[0]
+                    flag_pts.append((_snap(ax + 3.81), ay))
+                fx, fy = _snap(ax + 3.81), ay
+                wire_lines.append(
+                    f"""  (wire (pts (xy {_n(ax)} {_n(ay)}) (xy {_n(fx)} {_n(fy)}))
+    (stroke (width 0) (type default))
+    (uuid "{_uid('pwrflagwire', net_name)}")
+  )"""
+                )
+                if "pcbagent:PWR_FLAG" not in pwr_lib_cache:
+                    lib_defs.append(_sym_pwr_flag("pcbagent:PWR_FLAG"))
+                    pwr_lib_cache.add("pcbagent:PWR_FLAG")
+                flg_seq += 1
+                fpref = f"#FLG{flg_seq:02d}"
+                wire_lines.append(
+                    f"""  (symbol (lib_id "pcbagent:PWR_FLAG") (at {_n(fx)} {_n(fy)} 0) (unit 1)
+    (in_bom yes) (on_board yes) (dnp no)
+    (uuid "{_uid('pwrflag', net_name)}")
+    (property "Reference" "{fpref}" (at {_n(fx)} {_n(fy)} 0)
+      (effects (font (size 1.27 1.27)) hide))
+    (property "Value" "PWR_FLAG" (at {_n(fx)} {_n(fy - 3.81)} 0)
+      (effects (font (size 1.27 1.27)) hide))
+    (property "Footprint" "" (at {_n(fx)} {_n(fy)} 0)
+      (effects (font (size 1.27 1.27)) hide))
+    (property "Datasheet" "" (at {_n(fx)} {_n(fy)} 0)
+      (effects (font (size 1.27 1.27)) hide))
+    (pin "1" (uuid "{_uid('pwrflagpin', net_name)}"))
+    (instances
+      (project "{project}"
+        (path "/{sch_uuid}" (reference "{fpref}") (unit 1))))
+  )"""
+                )
             continue
         for (ref, num) in pins:
             if (ref, num) not in pin_pts:

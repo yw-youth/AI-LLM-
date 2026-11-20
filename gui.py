@@ -80,7 +80,7 @@ class App(tk.Tk):
         self._mode = "run"  # analyze / run，_dispatch 里设置
         self._build()
         self.on_board_change()
-        self._append("① 左侧填需求单（器件留空 = 用默认值）\n"
+        self._append("① 左侧需求单已自动填好默认参数，想改哪颗直接改\n"
                      "② 点「分析需求」先看 AI 理解结果，确认没问题再生成\n"
                      "③ 点「生成原理图」，完成后用 KiCad 打开查看\n"
                      "无需 API Key（离线规则模式，断网可用）。\n")
@@ -110,7 +110,7 @@ class App(tk.Tk):
             row=1, column=1, sticky="we", padx=(4, 8), pady=2)
 
         # -- 器件参数表 --
-        ttk.Label(left, text="器件参数（想改哪颗就填哪颗，留空 = 默认）:").grid(
+        ttk.Label(left, text="器件参数（已填好默认值，想改哪颗直接在「你的值」里改）:").grid(
             row=2, column=0, columnspan=2, sticky="w", padx=8, pady=(8, 2))
         self.vals_frame = ttk.Frame(left)
         self.vals_frame.grid(row=3, column=0, columnspan=2, sticky="nsew", padx=8)
@@ -179,7 +179,7 @@ class App(tk.Tk):
                       foreground="#666666").grid(row=i, column=1, sticky="w", padx=(0, 6))
             ttk.Label(self.vals_frame, text=(it.get("description") or "")[:14]).grid(
                 row=i, column=2, sticky="w", padx=(0, 8))
-            var = tk.StringVar()
+            var = tk.StringVar(value=it.get("value", ""))
             self._value_vars[ref] = var
             ttk.Entry(self.vals_frame, textvariable=var, width=12).grid(row=i, column=3)
 
