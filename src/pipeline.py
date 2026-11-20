@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import platform
 import shutil
 import sys
@@ -98,7 +99,7 @@ def _generate_live(log: Log, prompt_name: str, user_msg: str, checker) -> dict:
     raise RuntimeError("模型连续多次未通过自检：" + validate.format_for_llm(last_err))
 
 
-def step_bom(log: Log, requirement: str, live: bool) -> dict:
+def step_bom(log: Log, requirement: str, live: bool, spec: dict | None = None) -> dict:
     log.step(2, "需求 → BOM     ")
     if live:
         bom = _generate_live(
@@ -109,8 +110,31 @@ def step_bom(log: Log, requirement: str, live: bool) -> dict:
         )
     else:
         bom = design.mock_bom(requirement)
-    n = len(bom["items"])
-    log.ok(f"{bom['board']['type']} / {bom['board']['mcu']} / {n} 项元器件")
+
+    # 详细需求单（--spec / GUI）：先解析自由文本里的器件级要求，再叠加表单覆写。
+    # 两层来源合并成一份 {位号: 值}，分析块里把"谁被改了"交代清楚——
+    # 用户看得见 AI 听懂了什么，而不是黑盒出一张图。
+    applied: list[dict] = []
+    unknown: list[str] = []
+    notes = ""
+    if spec:
+        values = design.parse_overrides(requirement)
+        values.update({k: str(v).strip() for k, v in (spec.get("values") or {}).items()
+                       if str(v).strip()})
+        applied, unknown = design.apply_overrides(bom, values)
+        notes = (spec.get("text") or "").strip()
+
+    log.ok(f"{bom['board']['type']} / {bom['board']['mcu']} / {len(bom['items'])} 项元器件")
+    print(design.analyze(requirement, bom, applied, unknown, notes))
+    if spec:
+        # meta 要穿过导出层落到原理图（标题栏/图例），挂在 bom 上最省事：
+        # bom 本来就是逐层传递的容器，不必给每个函数签名都加参数
+        bom["_meta"] = {
+            "title": (spec.get("title") or "").strip() or bom["board"]["type"],
+            "notes": notes or None,
+            "legend": bool(spec.get("legend", True)),
+            "net_labels": bool(spec.get("net_labels", True)),
+        }
     return bom
 
 
@@ -147,7 +171,8 @@ def step_validate(log: Log, bom: dict, netlist: dict) -> list[dict]:
     return errors
 
 
-def step_export(log: Log, bom: dict, netlist: dict, out: Path) -> list[Path]:
+def step_export(log: Log, bom: dict, netlist: dict, out: Path,
+                meta: dict | None = None) -> list[Path]:
     log.step(5, "导出           ")
     files = [
         kicad_export.write_bom_csv(bom, out / "bom.csv"),
@@ -155,8 +180,8 @@ def step_export(log: Log, bom: dict, netlist: dict, out: Path) -> list[Path]:
         kicad_export.write_json(netlist, out / "netlist.json"),
         kicad_export.write_kicad_netlist(bom, netlist, out / "board.net"),
     ]
-    # 原理图工程包（.kicad_sch + 符号库 + 库表 + .kicad_pro）
-    files += kicad_sch.write_project(bom, netlist, out, stem="board")
+    # 原理图工程包（.kicad_sch + 符号库 + 库表 + .kicad_pro）；meta 传标题/备注/图例开关
+    files += kicad_sch.write_project(bom, netlist, out, stem="board", meta=meta)
     log.ok(", ".join(p.name for p in files))
     return files
 
@@ -193,11 +218,31 @@ def step_revise(log: Log, bom: dict, instruction: str, live: bool) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="自然语言 → BOM → 网表 → KiCad")
-    ap.add_argument("requirement", help="一句话需求，例如：帮我设计一块 Arduino 最小系统板")
+    ap.add_argument("requirement", nargs="?", default="",
+                    help="一句话需求，例如：帮我设计一块 Arduino 最小系统板")
     ap.add_argument("--live", action="store_true", help="调用真实 LLM（需 OPENAI_API_KEY）")
     ap.add_argument("--revise", default="", help='追问修正，例如："把 C3 换成 100nF"')
+    ap.add_argument("--spec", default="",
+                    help="详细需求单 JSON 路径（GUI 生成）：board/text/values/legend/net_labels")
+    ap.add_argument("--analyze-only", action="store_true",
+                    help="只输出需求分析，不生成文件（GUI「分析需求」按钮用）")
     ap.add_argument("--out", default="out", help="输出目录（默认 out/）")
     args = ap.parse_args(argv)
+
+    spec: dict | None = None
+    if args.spec:
+        spec_path = Path(args.spec)
+        if not spec_path.is_absolute():
+            spec_path = ROOT / spec_path
+        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+        # GUI 板型下拉是权威口径：拼在需求最前面，mock_bom 与能力边界都按它判定
+        head = design.BOARD_SENTENCE.get((spec.get("board") or "").strip(), "")
+        text = (spec.get("text") or "").strip()
+        if not args.requirement:
+            args.requirement = f"{head} {text}".strip() or design.BOARD_SENTENCE["arduino"]
+
+    if not args.requirement:
+        ap.error("缺少需求：给一句话，或用 --spec 提供需求单")
 
     out = Path(args.out)
     if not out.is_absolute():
@@ -221,7 +266,15 @@ def main(argv: list[str] | None = None) -> int:
         print("        建议：把需求收敛到「用途 + 主控 + 供电」，再跑一次。")
         return 3
 
-    bom = step_bom(log, args.requirement, args.live)
+    bom = step_bom(log, args.requirement, args.live, spec)
+    # meta（标题/备注/图例开关）只服务于原理图导出，从这里取出来单传，
+    # 不让它混进 bom.json / 网表 / revise 的 prompt——BOM 是数据，meta 是排版指令
+    meta = bom.pop("_meta", None)
+
+    if args.analyze_only:
+        print("        （以上为需求分析结果，未生成任何文件）")
+        return 0
+
     netlist = step_netlist(log, bom, args.requirement, args.live)
     errors = step_validate(log, bom, netlist)
 
@@ -236,7 +289,7 @@ def main(argv: list[str] | None = None) -> int:
         print("自检未通过，已停止导出。修掉上面的 ERROR 再跑一次。")
         return 1
 
-    step_export(log, bom, netlist, out)
+    step_export(log, bom, netlist, out, meta)
     print()
     print(f"完成。产物在 {out}")
     print(f"下一步：用 KiCad 打开 {out / 'board.kicad_pro'} 查看原理图。")

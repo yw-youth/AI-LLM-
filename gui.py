@@ -1,16 +1,24 @@
 # -*- coding: utf-8 -*-
-"""图形界面：点图标 → 输一句话 → 生成 → 打开原理图。
+"""图形界面 v2：详细需求单 → 需求分析 → 生成 → 打开原理图。
+
+v1 是"一句话输入"，用户反馈太简略：想选板型、改某颗电阻的值、写清楚线路
+要求，并且生成前想先看到"AI 听懂了什么"。v2 因此改成两段式：
+
+  1. 左侧需求单：板型下拉 + 器件参数逐项可改 + 自由文本备注 + 说明开关；
+  2. 「分析需求」按钮只跑解析不生成（--analyze-only），把理解结果回显给
+     用户确认；「生成原理图」才真正出文件。
 
 为什么用 tkinter：Python 自带，不用 pip install，符合仓库"clone 后直接跑"的约定。
 为什么用子进程跑 pipeline.py 而不是 import：主流程已有 argparse 入口、退出码和输出
 约定，子进程隔离让界面崩溃与生成逻辑互不拖累，也保证 GUI 和命令行是同一条链路。
 
-线程约定（第一版在这里栽过跟头）：tkinter 不是线程安全的——**任何控件操作只许在
+线程约定（v1 在这里栽过跟头）：tkinter 不是线程安全的——**任何控件操作只许在
 主线程做**。后台线程只负责跑子进程，把结果放进 queue；主线程用 after 每 100ms
-轮询一次 queue。第一版直接在后台线程调 self.after，把界面整个卡死，教训。
+轮询一次 queue。
 """
 from __future__ import annotations
 
+import json
 import os
 import queue
 import subprocess
@@ -21,15 +29,22 @@ from tkinter import messagebox, scrolledtext
 from tkinter import ttk
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-PIPELINE = os.path.join(ROOT, "src", "pipeline.py")
+SRC = os.path.join(ROOT, "src")
+PIPELINE = os.path.join(SRC, "pipeline.py")
 KICAD = os.environ.get("KICAD_EXE", r"D:\Kicad\bin\kicad.exe")
-OUT_PRO = os.path.join(ROOT, "out", "board.kicad_pro")
+OUT_DIR = os.path.join(ROOT, "out")
+OUT_PRO = os.path.join(OUT_DIR, "board.kicad_pro")
+SPEC_PATH = os.path.join(OUT_DIR, "gui_spec.json")
 
-SAMPLES = [
-    "帮我设计一块 Arduino 最小系统板",
-    "帮我设计一块 ESP32 温湿度采集板",
-    "设计一个 5V 转 3.3V 稳压电源板",
-]
+sys.path.insert(0, SRC)
+import design  # noqa: E402  只用它的 default_bom / BOARD_SENTENCE 预填表单，不做生成
+
+BOARD_LABELS = {
+    "arduino": "Arduino 最小系统板（ATmega328P，5V）",
+    "esp32": "ESP32 温湿度采集板（ESP32-WROOM，3.3V）",
+    "power": "5V 转 3.3V 稳压电源板（AMS1117）",
+}
+BOARD_KEYS = list(BOARD_LABELS)
 
 # 子进程默认按系统代码页（GBK）编码输出，父窗口按 UTF-8 解码会得到乱码；
 # 强制子进程用 UTF-8 输出，两边才对得上。
@@ -44,71 +59,97 @@ def child_python() -> str:
     return sys.executable
 
 
-def run_pipeline(req: str, revise: str = "") -> tuple[str, int]:
+def run_pipeline(args: list[str]) -> tuple[str, int]:
     """子进程跑一次流水线，返回 (输出文本, 退出码)。"""
-    args = [child_python(), PIPELINE, req]
-    if revise:
-        args += ["--revise", revise]
-    p = subprocess.run(args, cwd=ROOT, capture_output=True,
+    cmd = [child_python(), PIPELINE] + args
+    p = subprocess.run(cmd, cwd=ROOT, capture_output=True,
                        text=True, encoding="utf-8", errors="replace",
-                       env=CHILD_ENV, timeout=120)
+                       env=CHILD_ENV, timeout=180)
     return (p.stdout or "") + (p.stderr or ""), p.returncode
 
 
 class App(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
-        self.title("电路板设计 Agent · 一句话生成原理图")
-        self.geometry("860x600")
-        self.minsize(720, 480)
-        self._q: queue.Queue[tuple[str, int]] = queue.Queue()
+        self.title("电路板设计 Agent · 详细需求单")
+        self.geometry("1020x680")
+        self.minsize(880, 560)
+        self._q: queue.Queue[tuple[str, str, int]] = queue.Queue()
+        self._defaults: dict[str, dict[str, str]] = {}  # board_key -> {ref: 默认值}
+        self._value_vars: dict[str, tk.StringVar] = {}  # ref -> 输入框变量
+        self._mode = "run"  # analyze / run，_dispatch 里设置
         self._build()
+        self.on_board_change()
+        self._append("① 左侧填需求单（器件留空 = 用默认值）\n"
+                     "② 点「分析需求」先看 AI 理解结果，确认没问题再生成\n"
+                     "③ 点「生成原理图」，完成后用 KiCad 打开查看\n"
+                     "无需 API Key（离线规则模式，断网可用）。\n")
 
     # ---- 界面 ----
 
     def _build(self) -> None:
-        pad = {"padx": 10, "pady": 6}
+        main = ttk.Frame(self)
+        main.pack(fill="both", expand=True)
+        left = ttk.LabelFrame(main, text=" 详细需求单 ")
+        left.pack(side="left", fill="both", expand=True, padx=(10, 5), pady=8)
+        right = ttk.Frame(main)
+        right.pack(side="left", fill="both", expand=True, padx=(5, 10), pady=8)
 
-        top = ttk.Frame(self)
-        top.pack(fill="x", **pad)
+        # -- 板型 --
+        ttk.Label(left, text="板型:").grid(row=0, column=0, sticky="w", padx=8, pady=(8, 2))
+        self.board_var = tk.StringVar(value=BOARD_KEYS[0])
+        cb = ttk.Combobox(left, textvariable=self.board_var, width=42,
+                          values=list(BOARD_LABELS.values()), state="readonly")
+        cb.grid(row=0, column=1, sticky="we", padx=(4, 8), pady=(8, 2))
+        cb.bind("<<ComboboxSelected>>", lambda _e: self.on_board_change())
 
-        ttk.Label(top, text="需求（一句话）:").pack(anchor="w")
-        self.req_var = tk.StringVar(value=SAMPLES[0])
-        req_row = ttk.Frame(top)
-        req_row.pack(fill="x", pady=(2, 4))
-        ttk.Entry(req_row, textvariable=self.req_var).pack(
-            side="left", fill="x", expand=True)
+        # -- 板子名称（打到原理图标题栏） --
+        ttk.Label(left, text="板子名称:").grid(row=1, column=0, sticky="w", padx=8, pady=2)
+        self.title_var = tk.StringVar()
+        ttk.Entry(left, textvariable=self.title_var).grid(
+            row=1, column=1, sticky="we", padx=(4, 8), pady=2)
 
-        ttk.Label(top, text="修正指令（可选，例如: 把 C1 换成 100nF）:").pack(anchor="w")
-        self.revise_var = tk.StringVar()
-        rev_row = ttk.Frame(top)
-        rev_row.pack(fill="x", pady=(2, 4))
-        ttk.Entry(rev_row, textvariable=self.revise_var).pack(
-            side="left", fill="x", expand=True)
+        # -- 器件参数表 --
+        ttk.Label(left, text="器件参数（想改哪颗就填哪颗，留空 = 默认）:").grid(
+            row=2, column=0, columnspan=2, sticky="w", padx=8, pady=(8, 2))
+        self.vals_frame = ttk.Frame(left)
+        self.vals_frame.grid(row=3, column=0, columnspan=2, sticky="nsew", padx=8)
+        left.columnconfigure(1, weight=1)
+        left.rowconfigure(3, weight=1)
 
-        samples = ttk.Frame(top)
-        samples.pack(fill="x", pady=(0, 4))
-        ttk.Label(samples, text="示例:").pack(side="left")
-        for s in SAMPLES:
-            ttk.Button(samples, text=s, width=26,
-                       command=lambda v=s: self.req_var.set(v)).pack(
-                side="left", padx=4)
+        # -- 自由文本备注 --
+        ttk.Label(left, text="需求备注（自由描述：线路怎么连、特殊要求等，"
+                             "也支持「R2 用 2.2kΩ」这类写法）:").grid(
+            row=4, column=0, columnspan=2, sticky="w", padx=8, pady=(8, 2))
+        self.notes = tk.Text(left, height=4, font=("Microsoft YaHei UI", 9))
+        self.notes.grid(row=5, column=0, columnspan=2, sticky="we", padx=8, pady=(0, 4))
 
-        buttons = ttk.Frame(top)
-        buttons.pack(fill="x", pady=(2, 0))
-        self.run_btn = ttk.Button(buttons, text="▶ 生成原理图", command=self.on_run)
-        self.run_btn.pack(side="left")
-        self.open_btn = ttk.Button(buttons, text="用 KiCad 打开结果",
+        # -- 说明开关 --
+        sw = ttk.Frame(left)
+        sw.grid(row=6, column=0, columnspan=2, sticky="w", padx=8, pady=(0, 6))
+        self.legend_var = tk.BooleanVar(value=True)
+        self.netlabel_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(sw, text="图上附器件/网络说明（图例区）",
+                        variable=self.legend_var).pack(side="left")
+        ttk.Checkbutton(sw, text="导线上标注网络名",
+                        variable=self.netlabel_var).pack(side="left", padx=(16, 0))
+
+        # -- 按钮 --
+        btns = ttk.Frame(left)
+        btns.grid(row=7, column=0, columnspan=2, sticky="w", padx=8, pady=(2, 8))
+        self.analyze_btn = ttk.Button(btns, text="🔍 分析需求", command=self.on_analyze)
+        self.analyze_btn.pack(side="left")
+        self.run_btn = ttk.Button(btns, text="▶ 生成原理图", command=self.on_run)
+        self.run_btn.pack(side="left", padx=8)
+        self.open_btn = ttk.Button(btns, text="用 KiCad 打开结果",
                                    command=self.on_open, state="disabled")
-        self.open_btn.pack(side="left", padx=8)
+        self.open_btn.pack(side="left")
 
-        ttk.Label(self, text="运行输出:").pack(anchor="w", **pad)
-        self.log = scrolledtext.ScrolledText(self, height=18, font=("Consolas", 9))
-        self.log.pack(fill="both", expand=True, padx=10, pady=(0, 4))
-        self.log.insert("end", "点击「生成原理图」开始。无需 API Key（离线规则模式）。\n")
+        # -- 右侧输出 --
+        ttk.Label(right, text="需求分析 / 运行输出:").pack(anchor="w")
+        self.log = scrolledtext.ScrolledText(right, font=("Consolas", 9), width=46)
+        self.log.pack(fill="both", expand=True, pady=(2, 0))
         self.log.configure(state="disabled")
-
-    # ---- 行为（全部只在主线程碰控件） ----
 
     def _append(self, text: str) -> None:
         self.log.configure(state="normal")
@@ -116,44 +157,103 @@ class App(tk.Tk):
         self.log.see("end")
         self.log.configure(state="disabled")
 
-    def on_run(self) -> None:
-        req = self.req_var.get().strip()
-        if not req:
-            messagebox.showinfo("提示", "先输入一句话需求，或点一个示例。")
-            return
-        revise = self.revise_var.get().strip()
+    # ---- 器件参数表：随板型重建 ----
+
+    def on_board_change(self) -> None:
+        key = self._board_key()
+        for w in self.vals_frame.winfo_children():
+            w.destroy()
+        self._value_vars.clear()
+        if key not in self._defaults:
+            bom = design.default_bom(key)
+            self._defaults[key] = {it["ref"]: it.get("value", "") for it in bom["items"]}
+        ttk.Label(self.vals_frame, text="位号").grid(row=0, column=0, padx=(0, 6))
+        ttk.Label(self.vals_frame, text="默认值").grid(row=0, column=1, padx=(0, 6))
+        ttk.Label(self.vals_frame, text="作用").grid(row=0, column=2, padx=(0, 8))
+        ttk.Label(self.vals_frame, text="你的值").grid(row=0, column=3)
+        bom = design.default_bom(key)
+        for i, it in enumerate(bom["items"], start=1):
+            ref = it["ref"]
+            ttk.Label(self.vals_frame, text=ref).grid(row=i, column=0, sticky="w", pady=1)
+            ttk.Label(self.vals_frame, text=it.get("value", ""),
+                      foreground="#666666").grid(row=i, column=1, sticky="w", padx=(0, 6))
+            ttk.Label(self.vals_frame, text=(it.get("description") or "")[:14]).grid(
+                row=i, column=2, sticky="w", padx=(0, 8))
+            var = tk.StringVar()
+            self._value_vars[ref] = var
+            ttk.Entry(self.vals_frame, textvariable=var, width=12).grid(row=i, column=3)
+
+    def _board_key(self) -> str:
+        label = self.board_var.get()
+        for k, v in BOARD_LABELS.items():
+            if v == label:
+                return k
+        return BOARD_KEYS[0]
+
+    # ---- 组装 spec 并派发 ----
+
+    def _collect_spec(self) -> dict:
+        key = self._board_key()
+        defaults = self._defaults[key]
+        # 只收集"真的改了"的器件：与默认值相同的行不上报，
+        # 分析块里就不会出现一大串没意义的"X → X"
+        values = {ref: v.get().strip() for ref, v in self._value_vars.items()
+                  if v.get().strip() and v.get().strip() != defaults.get(ref, "")}
+        return {
+            "board": key,
+            "title": self.title_var.get().strip(),
+            "text": self.notes.get("1.0", "end").strip(),
+            "values": values,
+            "legend": self.legend_var.get(),
+            "net_labels": self.netlabel_var.get(),
+        }
+
+    def _dispatch(self, mode: str, header: str) -> None:
+        os.makedirs(OUT_DIR, exist_ok=True)
+        spec = self._collect_spec()
+        with open(SPEC_PATH, "w", encoding="utf-8") as f:
+            json.dump(spec, f, ensure_ascii=False, indent=1)
+        self._mode = mode
+        self.analyze_btn.configure(state="disabled")
         self.run_btn.configure(state="disabled")
         self.open_btn.configure(state="disabled")
-        self._append(f"\n=== 开始生成 ===\n需求: {req}\n"
-                     + (f"修正: {revise}\n" if revise else "")
-                     + "正在生成，通常 1~3 秒，请稍候……\n")
-        threading.Thread(
-            target=self._worker, args=(req, revise), daemon=True).start()
+        self._append(header)
+        threading.Thread(target=self._worker, daemon=True).start()
         self.after(100, self._poll)
 
-    def _worker(self, req: str, revise: str) -> None:
-        # 后台线程：只跑子进程、只碰 queue，不碰任何 tkinter 控件
+    def on_analyze(self) -> None:
+        self._dispatch("analyze", "\n=== 需求分析（只解读，不生成文件） ===\n")
+
+    def on_run(self) -> None:
+        self._dispatch("run", "\n=== 开始生成 ===\n正在生成，通常 1~3 秒，请稍候……\n")
+
+    # ---- 后台与轮询（控件操作只在主线程） ----
+
+    def _worker(self) -> None:
         try:
-            out, code = run_pipeline(req, revise)
-        except Exception as exc:  # 子进程层任何异常都要落到界面上，不能让线程无声死亡
-            out, code = f"生成异常: {exc}", 1
-        self._q.put((out, code))
+            out, code = run_pipeline(["--spec", SPEC_PATH]
+                                     + (["--analyze-only"] if self._mode == "analyze" else []))
+        except Exception as exc:
+            out, code = f"异常: {exc}", 1
+        self._q.put((self._mode, out, code))
 
     def _poll(self) -> None:
-        # 主线程每 100ms 醒一次，看后台有没有结果
         try:
-            out, code = self._q.get_nowait()
+            mode, out, code = self._q.get_nowait()
         except queue.Empty:
             self.after(100, self._poll)
             return
         self._append(out + "\n")
-        if code == 0:
+        self.analyze_btn.configure(state="normal")
+        self.run_btn.configure(state="normal")
+        if mode == "analyze":
+            self._append("=== 分析完成：确认无误后点「生成原理图」 ===\n")
+        elif code == 0:
             self._append("=== 完成！点「用 KiCad 打开结果」查看原理图 ===\n")
             self.open_btn.configure(state="normal")
         else:
             self._append("=== 失败：请截图本窗口反馈 ===\n")
-            messagebox.showerror("生成失败", "看下方输出最后一行报错，截图发我。")
-        self.run_btn.configure(state="normal")
+            messagebox.showerror("生成失败", "看右侧输出最后一行报错，截图反馈。")
 
     def on_open(self) -> None:
         if not os.path.exists(OUT_PRO):

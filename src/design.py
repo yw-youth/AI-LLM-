@@ -226,3 +226,113 @@ def mock_revise(bom: dict, instruction: str) -> dict:
             item["value"] = value.replace("μ", "u").strip()
             item["description"] = f"{item['description']}（按用户要求调整）"
     return new
+
+
+# ---------------------------------------------------------------- 详细需求单
+# GUI「详细模式」与 --spec 的解析层：把自由文本里的器件级要求变成结构化覆写。
+# 为什么放在 design.py：mock 与 live 两种模式都要消费同一份覆写结果，
+# 分析逻辑与"造 BOM"在同一层，测试才不用区分模式。
+
+
+_BOARDS = {"arduino": _BOM_ARDUINO, "esp32": _BOM_ESP32, "power": _BOM_POWER}
+
+
+def default_bom(board_key: str) -> dict | None:
+    """按板型 key 返回默认 BOM 深拷贝，供 GUI 预填器件参数表。"""
+    b = _BOARDS.get(board_key)
+    return copy.deepcopy(b) if b else None
+
+
+BOARD_SENTENCE = {
+    "arduino": "帮我设计一块 Arduino 最小系统板",
+    "esp32": "帮我设计一块 ESP32 温湿度采集板",
+    "power": "设计一个 5V 转 3.3V 稳压电源板",
+}
+
+# 网络名的"人话"解释：原理图图例与需求分析里直接引用，不再各自翻译一遍
+NET_DESC = {
+    "+5V": "5V 电源轨", "+3V3": "3.3V 电源轨", "GND": "公共地",
+    "XTAL1": "晶振输入", "XTAL2": "晶振输出", "RESET": "复位",
+    "AVCC": "模拟电源", "EN": "ESP32 使能（R1 上拉）",
+    "DHT_DATA": "温湿度单总线数据", "LED_A": "LED 阳极",
+    "LED_DRV": "LED 驱动（PB5/D13）",
+}
+
+
+def parse_overrides(text: str) -> dict[str, str]:
+    """从自由文本里抠出器件级要求。
+
+    只认"位号开头"的写法（R2 用 2.2kΩ / C1 换成 100nF / 晶振改 8MHz）：
+    泛泛的"电阻用10k"不知道改哪一颗，宁可忽略也不猜——猜错了比不做更糟，
+    这是失败案例 ⑤「关键词误判」的同一教训。
+    """
+    out: dict[str, str] = {}
+    # R2 用/换/改/选 2.2kΩ（值允许 k/M/μ/n/p/F/Ω 等单位）
+    for m in re.finditer(
+        r"([RCYULDJQ]\d+)\s*[:：]?\s*(?:用|选|换成|改为|改成|换为)\s*([0-9.]+\s*[a-zA-ZμΩ]+)",
+        text,
+    ):
+        out[m.group(1)] = m.group(2).replace("μ", "u").strip()
+    # 晶振改 8MHz / 8MHz 晶振
+    m = re.search(r"晶振[^0-9]{0,6}([0-9.]+)\s*([MH])Hz|([0-9.]+)\s*([MH])Hz\s*晶振", text)
+    if m:
+        freq = m.group(1) or m.group(3)
+        unit = (m.group(2) or m.group(4))
+        out["Y1"] = f"{freq}{unit}Hz"
+    # LED 用红色 / 电源灯改蓝色
+    m = re.search(r"(?:LED|指示灯|电源灯)[^红绿蓝黄]{0,6}(红|绿|蓝|黄)(?:色|灯)", text)
+    if m:
+        color = {"红": "Red", "绿": "Green", "蓝": "Blue", "黄": "Yellow"}[m.group(1)]
+        out.setdefault("D1", f"LED-{color}")
+    return out
+
+
+def apply_overrides(bom: dict, values: dict[str, str]) -> tuple[list[dict], list[str]]:
+    """把 {位号: 新值} 应用到 BOM。返回 (已应用列表, 未知位号警告)。
+
+    按用户改过值的器件在 description 上打标记，图例里能看出"这颗是改过的"。
+    """
+    applied: list[dict] = []
+    unknown: list[str] = []
+    known = {it["ref"]: it for it in bom["items"]}
+    for ref, value in values.items():
+        if ref not in known:
+            unknown.append(ref)
+            continue
+        old = known[ref]["value"]
+        if old == value:
+            continue
+        known[ref]["value"] = value
+        known[ref]["description"] = known[ref]["description"] + "（按需求调整）"
+        applied.append({"ref": ref, "old": old, "new": value})
+    return applied, unknown
+
+
+def analyze(requirement: str, bom: dict, applied: list[dict], unknown: list[str],
+            notes: str = "") -> str:
+    """"需求分析"文本块：生成之前先回答"我理解的需求是什么"。
+
+    放在流水线第 2 步的输出里，GUI 直接把这段展示成分析卡片——
+    用户能看到 AI 听懂了什么、改了什么，而不是黑盒出一张图。
+    """
+    board = bom["board"]
+    lines = [
+        f"板型识别 : {board['type']}",
+        f"核心器件 : {board['mcu']}（供电 {board['supply']}）",
+        f"规模     : {len(bom['items'])} 个元器件 / "
+        f"{sum(len(n['pins']) for n in _netlist_for(bom)['nets'])} 个连接",
+    ]
+    if applied:
+        lines.append("用户指定 : " + "，".join(
+            f"{a['ref']} {a['old']} → {a['new']}" for a in applied))
+    else:
+        lines.append("用户指定 : 无器件级覆写，采用推荐默认值")
+    if unknown:
+        lines.append(f"警告     : 位号 {'/'.join(unknown)} 不在本板 BOM 中，已忽略")
+    if notes:
+        lines.append(f"需求备注 : {notes}")
+    return "\n".join("        " + l for l in lines)
+
+
+def _netlist_for(bom: dict) -> dict:
+    return mock_netlist(bom)

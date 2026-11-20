@@ -1,0 +1,8 @@
+{
+  "board": "arduino",
+  "title": "Arduino 最小系统板（示例需求单）",
+  "text": "R2 用 2.2kΩ；晶振改 8MHz；LED 用红色；备注会出现在原理图图例与标题栏",
+  "values": {"C1": "100nF"},
+  "legend": true,
+  "net_labels": true
+}

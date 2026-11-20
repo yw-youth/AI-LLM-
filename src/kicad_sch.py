@@ -26,9 +26,14 @@ from __future__ import annotations
 import json
 import re
 import uuid as _uuid
+from datetime import date as _date
 from pathlib import Path
 
 import pinmap
+
+# NET_DESC（网络名的人话解释）定义在 design.py：图例与需求分析引用同一份表，
+# 免得"同一个网络在两处各写一遍解释"——和引脚角度表踩过的坑同一个道理。
+import design
 
 # 所有 uuid 都由内容派生：同一份输入每次生成同样的文件，便于 git diff 复核
 _NS = _uuid.UUID("6f1b8f3e-0d1a-4f2b-9d2e-7c5a1b3e9f00")
@@ -366,7 +371,8 @@ COL_GAP = 20.32
 _CONN_GAP = 0.0
 
 
-def _layout(draw: list[tuple[dict, str, list[str], dict[str, str]]]) -> tuple[dict[str, tuple[float, float]], str]:
+def _layout(draw: list[tuple[dict, str, list[str], dict[str, str]]],
+            extra_w: float = 0.0, extra_h: float = 0.0) -> tuple[dict[str, tuple[float, float]], str]:
     """按功能分区排版：主控居中，时钟与连接器在左，其余在右。
 
     这一版把间距压紧了（上一版给每个引脚留 26mm 标签位，导致器件之间大片空白）。
@@ -456,7 +462,8 @@ def _layout(draw: list[tuple[dict, str, list[str], dict[str, str]]]) -> tuple[di
         for i, entry in enumerate(decoup):
             pos[entry[0]["ref"]] = (_snap(x0 + i * step), _snap(row_y))
 
-    # 由占位反推图幅
+    # 由占位反推图幅；extra_w/extra_h 是右侧"图例说明区"的预留，
+    # 不预留的话图例会挤出纸边——排版不知道有图例，图例就只好自己滚出去
     xs, ys = [], []
     for item, kind, nums, names in draw:
         hw, hh = sizes[item["ref"]]
@@ -467,7 +474,10 @@ def _layout(draw: list[tuple[dict, str, list[str], dict[str, str]]]) -> tuple[di
     margin_x, margin_y = 15.24, 15.24
     min_x, max_x = min(xs) - margin_x, max(xs) + margin_x
     min_y, max_y = min(ys) - margin_y, max(ys) + margin_y
-    need_w, need_h = max_x - min_x, max_y - min_y
+    # 图例高度通常远小于内容高度（图例只有几十行小字），只有超出内容高度时才
+    # 需要为它加高纸面；宽度则始终要预留（图例贴在内容右侧）。
+    need_w = max_x - min_x + extra_w
+    need_h = max_y - min_y + max(0.0, extra_h - (max_y - min_y))
 
     paper, page_w, page_h = _PAPERS[-1][0], _PAPERS[-1][1], _PAPERS[-1][2]
     for name, pw, ph in _PAPERS:
@@ -680,7 +690,45 @@ def _build_tree(esc, orient: str, g: float):
 
 # ---------------------------------------------------------------- 主流程
 
-def build(bom: dict, netlist: dict) -> str:
+def _legend_lines(bom: dict, meta: dict | None) -> list[tuple[str, float]]:
+    """图例文本行：(内容, 字号)。内容分三段——器件说明 / 网络说明 / 需求备注。
+
+    "图看着毫无说明"是这一版要解决的主诉：图例直接写"人话"
+    （R1 10kΩ · RESET 上拉），读图的人不用再查 BOM。
+    """
+    meta = meta or {}
+    lines: list[tuple[str, float]] = [("【器件说明：位号 值 · 作用】", 1.27)]
+    for it in bom.get("items", []):
+        desc = (it.get("description") or "").strip()
+        lines.append((f"{it['ref']}  {it.get('value', '')}"
+                      + (f" · {desc}" if desc else ""), 1.016))
+    lines.append(("", 1.016))
+    lines.append(("【网络说明】", 1.27))
+    for name, pins in _NET_PINS.items():
+        # 网络行：名字 + 人话解释 + 主要引脚（最多列 4 个，防止一行拖出半张图）
+        desc = design.NET_DESC.get(name, "")
+        pl = " ".join(f"{r}.{p}" for r, p in pins[:4]) + ("…" if len(pins) > 4 else "")
+        lines.append((f"{name}: {desc}（{pl}）" if desc else f"{name}（{pl}）", 1.016))
+    notes = (meta.get("notes") or "").strip()
+    if notes:
+        lines.append(("", 1.016))
+        lines.append(("【需求备注】", 1.27))
+        for seg in notes.replace("；", "\n").replace(";", "\n").split("\n"):
+            seg = seg.strip()
+            if seg:
+                lines.append((seg[:80], 1.016))
+    return lines
+
+
+def _text_width_mm(s: str, size: float) -> float:
+    """估算一行文字的毫米宽：CJK 字符约等于 1 个字高，ASCII 约 0.62 倍。
+
+    图例留白是排版问题不是渲染问题，估窄了会挤到纸边外，宁可略宽。
+    """
+    return sum((1.05 if ord(ch) > 127 else 0.62) for ch in s) * size + 2.0
+
+
+def build(bom: dict, netlist: dict, meta: dict | None = None) -> str:
     global _NET_PINS, _PIN_TO_NET
 
     board = bom.get("board", {})
@@ -715,7 +763,11 @@ def build(bom: dict, netlist: dict) -> str:
         names = pinmap.pin_names(item.get("value", ""), numbers) if kind == "BOX" else {}
         draw.append((item, kind, numbers, names))
 
-    pos, paper = _layout(draw)
+    # 图例说明区（右侧）：排版前先算好宽高，让 _layout 选纸时把这块地留出来
+    legend = _legend_lines(bom, meta) if (meta or {}).get("legend", True) else []
+    legend_w = max((_text_width_mm(t, s) for t, s in legend), default=0.0)
+    legend_h = sum((3.6 if s > 1.1 else 2.54) for _, s in legend) + 3.0 if legend else 0.0
+    pos, paper = _layout(draw, extra_w=legend_w, extra_h=legend_h)
 
     lib_defs: list[str] = []
     lib_cache: dict[str, str] = {}
@@ -851,6 +903,24 @@ def build(bom: dict, netlist: dict) -> str:
     (uuid "{_uid('junction', net_name, i)}")
   )"""
             )
+        # 线上网络名标注（meta 控制）：每条已布线的网在导线上放一个名字，
+        # 解决"线连着但看不出是什么信号"。标注点必须精确落在自己的导线上，
+        # 否则 KiCad 会把它当悬空标签报 ERC 警告。
+        if (meta or {}).get("net_labels", True):
+            if junctions:
+                lx, ly = junctions[0]
+                orient = "h"
+            else:
+                x1, y1, x2, y2 = max(segs, key=lambda s: abs(s[2] - s[0]) + abs(s[3] - s[1]))
+                lx, ly = x2, y2
+                orient = "h" if abs(x2 - x1) >= abs(y2 - y1) else "v"
+            lang = 90 if orient == "v" else 0
+            wire_lines.append(
+                f"""  (label "{net_name}" (at {_n(lx)} {_n(ly)} {lang})
+    (effects (font (size 1.016 1.016)) (justify left bottom))
+    (uuid "{_uid('netlabel', net_name)}")
+  )"""
+            )
 
     for net_name, pins in _NET_PINS.items():
         if net_name in routed:
@@ -881,7 +951,39 @@ def build(bom: dict, netlist: dict) -> str:
             )
 
     lib_symbols = "\n".join(lib_defs)
-    body_text = "\n".join(body + wire_lines + label_lines)
+
+    # 图例说明区：贴在内容右侧，逐行文字（一 (text) 一行，坐标稳定便于 diff）
+    legend_text: list[str] = []
+    if legend:
+        cx_max = max(b[2] for b in boxes.values())
+        cy_min = min(b[1] for b in boxes.values())
+        lx, ly = cx_max + 12.7, cy_min
+        y = ly
+        for text, size in legend:
+            if text:
+                legend_text.append(
+                    f"""  (text "{text}" (exclude_from_sim no)
+    (at {_n(lx)} {_n(y)} 0)
+    (effects (font (size {_n(size)} {_n(size)})) (justify left top))
+    (uuid "{_uid('legend', text[:40], y)}")
+  )"""
+                )
+            y += 3.6 if size > 1.1 else 2.54
+
+    body_text = "\n".join(body + wire_lines + label_lines + legend_text)
+
+    # 标题栏（图纸右下角）：板名 + 日期 + 来源说明；需求备注放进 comment，
+    # KiCad 的图纸边框会把它打印出来，等于图纸上自带"这块板是怎么来的"
+    meta = meta or {}
+    tb_title = (meta.get("title") or board_name).replace('"', "'")
+    today = _date.today().isoformat()
+    comments = ['(comment 1 "由 PCB-Agent 从自然语言需求自动生成")',
+                '(comment 2 "走线：短网络用导线，长网络用网络标签")']
+    notes = (meta.get("notes") or "").strip()
+    if notes:
+        # 只转义备注内部的引号；整个 comment 的外层引号必须保留，否则 s-expr 语法坏掉
+        comments.append(f'(comment 3 "需求备注：{notes[:70].replace(chr(34), chr(39))}")')
+    tb = "\n".join(comments)
 
     return f"""(kicad_sch
   (version 20231120)
@@ -890,9 +992,11 @@ def build(bom: dict, netlist: dict) -> str:
   (uuid "{sch_uuid}")
   (paper "{paper}")
   (title_block
-    (title "{board_name}")
+    (title "{tb_title}")
+    (date "{today}")
     (rev "1")
-    (comment 1 "Generated by PCB-Agent — 本地网络走导线，长网络用网络标签")
+    (company "PCB-Agent · AI 电路板设计")
+{tb}
   )
   (lib_symbols
 {lib_symbols}
@@ -905,16 +1009,17 @@ def build(bom: dict, netlist: dict) -> str:
 """
 
 
-def write_schematic(bom: dict, netlist: dict, path: Path) -> Path:
+def write_schematic(bom: dict, netlist: dict, path: Path, meta: dict | None = None) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     # KiCad 对 UTF-8 无 BOM 最友好；换行统一 LF，避免 Windows 上 diff 噪音
-    path.write_text(build(bom, netlist), encoding="utf-8", newline="\n")
+    path.write_text(build(bom, netlist, meta), encoding="utf-8", newline="\n")
     return path
 
 
 # ---------------------------------------------------------------- 完整工程
 
-def write_project(bom: dict, netlist: dict, out_dir: Path, stem: str = "board") -> list[Path]:
+def write_project(bom: dict, netlist: dict, out_dir: Path, stem: str = "board",
+                  meta: dict | None = None) -> list[Path]:
     """写出一个 KiCad 能直接打开的"工程包"：原理图 + 符号库 + 库表 + 项目文件。
 
     为什么一个 .kicad_sch 不够：
@@ -923,7 +1028,7 @@ def write_project(bom: dict, netlist: dict, out_dir: Path, stem: str = "board") 
         .kicad_pro 之后 ERC 才真正 0 违规——这是"能打开"与"能验收"的差别。
     """
     out_dir.mkdir(parents=True, exist_ok=True)
-    text = build(bom, netlist)
+    text = build(bom, netlist, meta)
 
     sch_path = out_dir / f"{stem}.kicad_sch"
     sch_path.write_text(text, encoding="utf-8", newline="\n")
