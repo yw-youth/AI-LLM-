@@ -40,6 +40,9 @@ sys.path.insert(0, SRC)
 import design  # noqa: E402  只用它的 default_bom / BOARD_SENTENCE 预填表单，不做生成
 
 BOARD_LABELS = {
+    # auto 放第一位做默认：老师验收要求"模糊需求也能出板"——用户不选板型时
+    # 由 pipeline 的 match_board 按需求文字推断（分析卡里会给出推断依据）
+    "auto": "🔍 自动推断（按需求文字判断板型）",
     "arduino": "Arduino 最小系统板（ATmega328P，5V）",
     "esp32": "ESP32 温湿度采集板（ESP32-WROOM，3.3V）",
     "power": "5V 转 3.3V 稳压电源板（AMS1117）",
@@ -80,8 +83,11 @@ class App(tk.Tk):
         self._mode = "run"  # analyze / run，_dispatch 里设置
         self._build()
         self.on_board_change()
-        self._append("① 左侧需求单已自动填好默认参数，想改哪颗直接改\n"
-                     "② 点「分析需求」先看 AI 理解结果，确认没问题再生成\n"
+        self._append("① 板型默认「自动推断」——直接用大白话写需求就行（如\n"
+                     "   「做一个机器人控制板，能联网采集数据」），想精确控制\n"
+                     "   再手动选定板型并逐项改参数\n"
+                     "② 点「分析需求」先看 AI 理解结果（含板型推断依据），\n"
+                     "   确认没问题再生成\n"
                      "③ 点「生成原理图」，完成后用 KiCad 打开查看\n"
                      "无需 API Key（离线规则模式，断网可用）。\n")
 
@@ -164,6 +170,15 @@ class App(tk.Tk):
         for w in self.vals_frame.winfo_children():
             w.destroy()
         self._value_vars.clear()
+        if key == "auto":
+            # 自动推断时板子还没定，器件参数无从谈起：只放提示，等分析/生成时
+            # 由 pipeline 决定板型。选定具体板型后这个表会重新出现。
+            ttk.Label(self.vals_frame, text="（板型由需求文字自动推断——\n"
+                                            "在下方写清用途即可，如「机器人控制板，能联网」。\n"
+                                            "想逐项改器件参数，请先在上面选定具体板型）",
+                      foreground="#666666", justify="left").grid(
+                row=0, column=0, sticky="w", padx=4, pady=6)
+            return
         if key not in self._defaults:
             bom = design.default_bom(key)
             self._defaults[key] = {it["ref"]: it.get("value", "") for it in bom["items"]}
@@ -194,6 +209,17 @@ class App(tk.Tk):
 
     def _collect_spec(self) -> dict:
         key = self._board_key()
+        if key == "auto":
+            # 器件参数覆写交给需求文字里的「R2 用 2.2kΩ」写法（parse_overrides），
+            # spec 里只带文字与开关，board 留空让 pipeline 自行推断
+            return {
+                "board": "",
+                "title": self.title_var.get().strip(),
+                "text": self.notes.get("1.0", "end").strip(),
+                "values": {},
+                "legend": self.legend_var.get(),
+                "net_labels": self.netlabel_var.get(),
+            }
         defaults = self._defaults[key]
         # 只收集"真的改了"的器件：与默认值相同的行不上报，
         # 分析块里就不会出现一大串没意义的"X → X"

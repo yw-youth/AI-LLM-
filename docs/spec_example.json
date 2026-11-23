@@ -1,8 +1,9 @@
 {
-  "board": "arduino",
-  "title": "Arduino 最小系统板（示例需求单）",
-  "text": "R2 用 2.2kΩ；晶振改 8MHz；LED 用红色；备注会出现在原理图图例与标题栏",
-  "values": {"C1": "100nF"},
+  "_说明": "board 填 arduino/esp32/power 选定板型；填 \"\"（或删掉本字段）则按 text 需求文字自动推断板型（分析卡里会给出推断依据）。器件覆写只认本板 BOM 里存在的位号，如需改参数建议先选定板型",
+  "board": "",
+  "title": "自动推断板型（示例需求单）",
+  "text": "我要做一个用于机器人控制的板子，可以实现电机驱动和传感器采集",
+  "values": {},
   "legend": true,
   "net_labels": true
 }

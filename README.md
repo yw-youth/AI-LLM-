@@ -35,6 +35,10 @@ python --version
 # 2. 跑通最小闭环（用内置 mock 模型，不消耗额度）
 python src/pipeline.py "帮我设计一块 Arduino 最小系统板"
 
+# 2a. 模糊需求也能出板：不指名型号，Agent 按用途推断板型并说明依据
+python src/pipeline.py "我要做一个用于机器人控制的板子，可以实现电机驱动和传感器采集"
+python src/pipeline.py "做个板子，能联网把温湿度数据传到云端"
+
 # 2b. 详细需求单（GUI 同款能力）：器件覆写 + 备注进图例/标题栏
 python src/pipeline.py --spec docs/spec_example.json
 

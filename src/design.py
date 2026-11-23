@@ -98,14 +98,16 @@ _BOM_POWER = {
 
 
 def mock_bom(requirement: str) -> dict:
-    r = requirement.lower()
-    if "esp32" in r or "温湿度" in requirement or "采集" in requirement:
-        return copy.deepcopy(_BOM_ESP32)
-    # 注意：不能用"电源"这种泛关键词——"加个电源灯"会被误判成电源板。
-    # 这类误判是规则匹配的典型缺陷，正是报告"失败案例"的素材。
-    if "稳压" in requirement or "ldo" in r or "电源板" in requirement or "转 3.3" in requirement:
-        return copy.deepcopy(_BOM_POWER)
-    return copy.deepcopy(_BOM_ARDUINO)
+    return copy.deepcopy(_BOARDS[match_board(requirement)[0]])
+
+
+# ---------------------------------------------------------------- 模糊需求推断
+# 验收标准（老师原话）：输入"我要做一个用于机器人某某功能控制的板子"这类
+# **没指名型号**的模糊指令，也要能出板。做法不是硬关键词三选一，而是给每块板
+# 一组"用途关键词"加权打分——口语化描述里出现的场景词就能把板型顶出来；
+# 一个词都对不上时兜底到通用单片机最小系统，并在分析卡里写明推断依据。
+# 权重的意义：越具体的词权重越高（"稳压"3 > "供电"2），避免"加个电源灯"
+# 这种顺带一提把板型带偏——那正是失败案例⑤的教训，这里用权重继续守着。
 
 
 # ---------------------------------------------------------------- 能力边界
@@ -129,13 +131,17 @@ def out_of_scope(requirement: str) -> str | None:
 
     注意：这是"能力边界"，不是"错误提示"。拒绝时要给出原因和替代方案，
     这才是工程交付该有的样子。
+
+    验收反馈后收敛了拒绝条件：**模糊不等于拒绝**。"机器人控制板""做个
+    温度小板"这类没指名型号的需求由 match_board 推断板型、兜底最小系统；
+    真正要拒的只剩两条硬边界——空需求，和超出网表级建模能力的高速/射频。
     """
     r = requirement.lower()
     for key, reason in UNSUPPORTED.items():
         if key in r:
             return reason
-    if len(requirement.strip()) < 6:
-        return "需求信息不足以确定板型与主控，至少说明用途或核心器件"
+    if not requirement.strip():
+        return "需求为空，无法确定任何设计输入；至少写一句用途"
     return None
 
 
@@ -236,6 +242,56 @@ def mock_revise(bom: dict, instruction: str) -> dict:
 
 _BOARDS = {"arduino": _BOM_ARDUINO, "esp32": _BOM_ESP32, "power": _BOM_POWER}
 
+# 板型兜底：模糊需求一个关键词都对不上时，用通用最小系统——教学场景里
+# "不知道做什么板"的答案永远是先把单片机跑起来。
+_FALLBACK_KEY = "arduino"
+
+# 用途关键词 → 权重表。选板时逐板累加命中权重，最高者胜出。
+# 每个场景词都对应这块板真实具备的能力（ESP32=联网采集、Arduino=通用控制、
+# 电源板=电压转换），这是"模糊指令也能选对板"的依据，不是拍脑袋的词表。
+_INTENT_TABLE: dict[str, dict[str, int]] = {
+    "power": {
+        "稳压": 3, "电源板": 3, "电源模块": 3, "ldo": 3, "降压": 3, "升压": 2,
+        "电压转换": 3, "转 3.3": 3, "转3.3": 3, "供电板": 2,
+    },
+    "esp32": {
+        "esp32": 4, "esp8266": 3, "wifi": 4, "wi-fi": 4, "物联网": 4, "iot": 4,
+        "联网": 3, "无线": 3, "蓝牙": 3, "温湿度": 4, "温度": 3, "湿度": 3,
+        "采集": 3, "传感": 3, "监测": 3, "云端": 2, "上云": 2, "上传": 2,
+        "机器人": 3, "小车": 3, "遥控": 2, "远程": 2,
+    },
+    "arduino": {
+        "arduino": 4, "atmega": 4, "最小系统": 4, "avr": 3, "单片机": 3,
+        "流水灯": 3, "电机": 3, "舵机": 3, "学习板": 2, "入门": 2, "点灯": 2,
+        "继电器": 2, "控制板": 2, "控制": 1,
+    },
+}
+
+# 分析卡里解释"为什么选这块板"，把推断过程亮给用户/答辩老师看
+BOARD_REASON = {
+    "arduino": "通用单片机控制场景（ATmega328P 最小系统）",
+    "esp32": "联网 / 传感采集类场景（ESP32 自带 WiFi）",
+    "power": "电压转换类场景（LDO 稳压）",
+}
+
+
+def match_board(requirement: str) -> tuple[str, list[str]]:
+    """按用途关键词给三块板打分，返回 (板型 key, 命中的关键词列表)。
+
+    打分平手时偏向 arduino（最通用的教学板）；全零命中走兜底。
+    返回命中的词是为了让 analyze 能说清"我是怎么推断的"——
+    模糊输入下"给出依据"比"给出结果"更能体现 Agent 的理解能力。
+    """
+    r = requirement.lower()
+    scores: dict[str, tuple[int, list[str]]] = {}
+    for key, table in _INTENT_TABLE.items():
+        hits = [w for w in table if w in r]
+        scores[key] = (sum(table[w] for w in hits), hits)
+    best = max(scores, key=lambda k: scores[k][0])
+    if scores[best][0] == 0:
+        return _FALLBACK_KEY, []
+    return best, scores[best][1]
+
 
 def default_bom(board_key: str) -> dict | None:
     """按板型 key 返回默认 BOM 深拷贝，供 GUI 预填器件参数表。"""
@@ -316,9 +372,15 @@ def analyze(requirement: str, bom: dict, applied: list[dict], unknown: list[str]
     用户能看到 AI 听懂了什么、改了什么，而不是黑盒出一张图。
     """
     board = bom["board"]
+    key, hits = match_board(requirement)
     lines = [
         f"板型识别 : {board['type']}",
         f"核心器件 : {board['mcu']}（供电 {board['supply']}）",
+        f"板型依据 : " + (
+            "用途关键词「" + "/".join(hits) + "」→ " + BOARD_REASON[key]
+            if hits
+            else "需求未指名板型，按默认推荐 " + BOARD_REASON[_FALLBACK_KEY]
+                 + "；想换类型请写明用途或型号（如：机器人控制 / 温湿度采集 / 稳压电源）"),
         f"规模     : {len(bom['items'])} 个元器件 / "
         f"{sum(len(n['pins']) for n in _netlist_for(bom)['nets'])} 个连接",
     ]
