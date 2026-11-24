@@ -21,9 +21,11 @@ def write_bom_csv(bom: dict, path: Path) -> Path:
     # utf-8-sig 让 Excel 打开中文不乱码 —— 这种细节助教是能感受到的
     with path.open("w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
-        w.writerow(["位号", "型号/参数", "数量", "封装", "说明"])
+        # 厂商料号列：采购下单、替代料比对都按 MPN 走，工业 BOM 的标配字段
+        w.writerow(["位号", "型号/参数", "厂商料号", "数量", "封装", "说明"])
         for it in bom["items"]:
-            w.writerow([it["ref"], it["value"], it.get("qty", 1), it["footprint"], it["description"]])
+            w.writerow([it["ref"], it["value"], it.get("mpn", ""),
+                        it.get("qty", 1), it["footprint"], it["description"]])
     return path
 
 
@@ -64,6 +66,11 @@ def write_kicad_netlist(bom: dict, netlist: dict, path: Path, source: str = "pcb
             f"      (value {_q(it['value'])})",
             f"      (footprint {_q(it['footprint'])})",
             f"      (description {_q(it['description'])})",
+        ]
+        if (it.get("mpn") or "").strip():
+            # KiCad 网表的 comp property：把料号带进 PCB 编辑器的字段表
+            lines.append(f'      (property (name "MPN") (value {_q(it["mpn"])}))')
+        lines += [
             '      (sheetpath (names "/") (tstamps "/"))',
             f'      (tstamps {_q(_uuid("comp:" + ref))})',
             "    )",

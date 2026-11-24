@@ -50,8 +50,8 @@ ls out/            # bom.csv / bom.json / netlist.json / board.net / board.kicad
 
 ```
 [1/5] 环境检查        OK  Python 3.13 / KiCad 未在 PATH（不影响本步） / 无 API Key → 使用 mock 模型
-[2/5] 需求 → BOM      OK  Arduino 最小系统板 / ATmega328P-AU / 11 项元器件
-[3/5] BOM → 网表      OK  8 个网络 / 30 个引脚连接
+[2/5] 需求 → BOM      OK  Arduino 最小系统板 / ATmega328P-AU / 16 项元器件
+[3/5] BOM → 网表      OK  12 个网络 / 46 个引脚连接
 [4/5] 自检（类 DRC）   OK  无悬空网络、无重复引脚、无未定义器件
 [5/5] 导出            OK  bom.csv, bom.json, netlist.json, board.net, board.kicad_sch, ...
 ```
@@ -103,6 +103,24 @@ XTAL2      OK      3 脚
 走不通时也能优雅退回标签，保证任何输入都出得了图。
 晶振簇按教科书拓扑排布：Y1 横向离开负载电容一列，两条横干线分别接
 XTAL1/XTAL2，C1/C2 从干线上垂下来，全程零交叉。
+
+### 按工程实际升级的外围电路
+
+不是"能跑就完事"的教学最小版，三块板都配了工程上的标配外围：
+
+- **电源保护**：输入端自恢复保险丝（PPTC）串在 VIN 与 +5V 之间，
+  电源板另有 TVS 二极管钳位浪涌——过流过压不只靠"希望它不发生"；
+- **Arduino**：SW1 手动复位按键 + R1 上拉，J2 六脚 ICSP 下载口
+  （MISO/VCC/SCK/MOSI/RESET/GND），电源灯与 D13 状态灯分离
+  （心跳灯挂 SCK 是 Arduino 原厂做法）；
+- **ESP32**：EN 复位延时电容（可靠上电复位）+ SW1 复位键，
+  IO0 启动模式选择（R4 上拉=正常运行，SW2 按下进固件下载），
+  J2 四脚串口下载口（3V3/TXD0/RXD0/GND）——模组外围的事实标准配置；
+- **引脚号对照数据手册逐脚复核**：ESP32-WROOM-32 复核时抓到旧表整体
+  错位一格（IO4 实际在 26 脚而非 25 脚），已按乐鑫数据手册 v3.6 修正；
+- **工业 BOM**：每颗料带厂商料号（MPN，如 MF-MSMF050-2 / B3U-1000P），
+  写进 bom.csv「厂商料号」列、board.net 的 MPN 属性和原理图符号属性，
+  采购按料号下单才可执行；封装全部选用 KiCad 官方库真实存在的名字。
 
 ## DRC 检查闭环（进阶挑战）
 

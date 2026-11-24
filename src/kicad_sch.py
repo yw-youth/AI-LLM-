@@ -191,6 +191,113 @@ def _sym_led(name: str) -> str:
     )"""
 
 
+def _sym_diode(name: str) -> str:
+    """普通二极管（TVS/肖特基）：横放，三角+竖杠，无出光箭头。
+
+    为什么不复用 LED 符号：LED 和 TVS 在图上的含义完全不同——把浪涌保护
+    二极管画成会发光的样子，读图的人会去找它的"指示对象"。
+    """
+    base = name.split(":")[-1]
+    return f"""    (symbol "{name}"
+      (pin_numbers hide)
+      (pin_names (offset 0) hide)
+      (exclude_from_sim no)
+      (in_bom yes)
+      (on_board yes)
+      (property "Reference" "D" (at 0 2.54 0) (effects (font (size 1.27 1.27))))
+      (property "Value" "D" (at 0 -3.81 0) (effects (font (size 1.27 1.27))))
+      (property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+      (property "Datasheet" "~" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+      (symbol "{base}_0_1"
+        (polyline (pts (xy -1.27 1.27) (xy -1.27 -1.27) (xy 1.27 0) (xy -1.27 1.27))
+          (stroke (width 0.254) (type default)) (fill (type none)))
+        (polyline (pts (xy 1.27 1.27) (xy 1.27 -1.27))
+          (stroke (width 0.254) (type default)) (fill (type none)))
+      )
+      (symbol "{base}_1_1"
+        (pin passive line (at -3.81 0 0) (length 2.54)
+          (name "A" (effects (font (size 1.016 1.016))))
+          (number "1" (effects (font (size 1.016 1.016)))))
+        (pin passive line (at 3.81 0 180) (length 2.54)
+          (name "K" (effects (font (size 1.016 1.016))))
+          (number "2" (effects (font (size 1.016 1.016)))))
+      )
+    )"""
+
+
+def _sym_switch(name: str) -> str:
+    """轻触开关（SPST 常开）：两脚横放，两端触点圆点 + 斜置刀片 + 上方按压杆。
+
+    复位/BOOT 按键是每块单片机板的标配，画成两个圆点加一条斜线是
+    IEC 的按钮通用画法，一眼能认出"这是个按键"而不是保险丝或跳线。
+    """
+    base = name.split(":")[-1]
+    return f"""    (symbol "{name}"
+      (pin_numbers hide)
+      (pin_names (offset 0) hide)
+      (exclude_from_sim no)
+      (in_bom yes)
+      (on_board yes)
+      (property "Reference" "SW" (at 0 4.445 0) (effects (font (size 1.27 1.27))))
+      (property "Value" "SW" (at 0 -4.445 0) (effects (font (size 1.27 1.27))))
+      (property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+      (property "Datasheet" "~" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+      (symbol "{base}_0_1"
+        (circle (center -1.778 0) (radius 0.381)
+          (stroke (width 0.254) (type default)) (fill (type none)))
+        (circle (center 1.778 0) (radius 0.381)
+          (stroke (width 0.254) (type default)) (fill (type none)))
+        (polyline (pts (xy -1.778 0) (xy 1.778 1.778))
+          (stroke (width 0.254) (type default)) (fill (type none)))
+        (polyline (pts (xy -1.27 1.778) (xy 1.27 1.778))
+          (stroke (width 0.254) (type default)) (fill (type none)))
+      )
+      (symbol "{base}_1_1"
+        (pin passive line (at -3.81 0 0) (length 2.032)
+          (name "1" (effects (font (size 1.016 1.016))))
+          (number "1" (effects (font (size 1.016 1.016)))))
+        (pin passive line (at 3.81 0 180) (length 2.032)
+          (name "2" (effects (font (size 1.016 1.016))))
+          (number "2" (effects (font (size 1.016 1.016)))))
+      )
+    )"""
+
+
+def _sym_fuse(name: str) -> str:
+    """自恢复保险丝（IEC 画法）：竖放两脚，矩形本体 + 水平穿线。
+
+    引脚几何与电阻完全一致（1 上 2 下），排版/避让可直接复用电阻的尺寸表；
+    差别只在图形：矩形里多一条贯通横线，这是"熔断器"的通用记号，
+    不能让它看起来像一颗普通电阻。
+    """
+    base = name.split(":")[-1]
+    return f"""    (symbol "{name}"
+      (pin_numbers hide)
+      (pin_names (offset 0) hide)
+      (exclude_from_sim no)
+      (in_bom yes)
+      (on_board yes)
+      (property "Reference" "F" (at 2.54 0 0) (effects (font (size 1.27 1.27))))
+      (property "Value" "F" (at 2.54 -2.54 0) (effects (font (size 1.27 1.27))))
+      (property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+      (property "Datasheet" "~" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+      (symbol "{base}_0_1"
+        (rectangle (start -1.016 2.54) (end 1.016 -2.54)
+          (stroke (width 0.254) (type default)) (fill (type none)))
+        (polyline (pts (xy -1.016 0) (xy 1.016 0))
+          (stroke (width 0.254) (type default)) (fill (type none)))
+      )
+      (symbol "{base}_1_1"
+        (pin passive line (at 0 3.81 270) (length 1.27)
+          (name "~" (effects (font (size 1.27 1.27))))
+          (number "1" (effects (font (size 1.27 1.27)))))
+        (pin passive line (at 0 -3.81 90) (length 1.27)
+          (name "~" (effects (font (size 1.27 1.27))))
+          (number "2" (effects (font (size 1.27 1.27)))))
+      )
+    )"""
+
+
 def _sym_conn(name: str, count: int) -> str:
     """排针 / 连接器：竖排 count 个脚，引脚朝右，脚号写在框外。
 
@@ -405,14 +512,20 @@ def _sym_ic(name: str, numbers: list[str], names: dict[str, str]) -> str:
 
 def _pick_symbol_kind(ref: str, value: str) -> str:
     prefix = "".join(ch for ch in ref if ch.isalpha()).upper()
+    v = (value or "").upper()
     if prefix == "R":
         return "RES"
     if prefix == "C":
         return "CAP"
     if prefix in ("Y", "X"):
         return "XTAL"
+    if prefix == "F":
+        return "FUSE"
+    if prefix == "SW":
+        return "SW"
     if prefix == "D":
-        return "LED"
+        # 同前缀按值分流：LED 带箭头，TVS/整流管不带——画错方向读图人会被带偏
+        return "LED" if "LED" in v else "DIODE"
     if prefix == "J":
         return "CONN"
     return "BOX"
@@ -425,11 +538,11 @@ def _conn_count(numbers: list[str]) -> int:
 
 
 def _pin_offsets(kind: str, numbers: list[str], names: dict[str, str] | None = None) -> dict[str, tuple[float, float, int]]:
-    if kind in ("RES", "CAP", "XTAL"):
+    if kind in ("RES", "CAP", "XTAL", "FUSE"):
         # 角度必须与符号定义一致：1 脚在上、引脚朝下指向本体 = 270；2 脚 = 90。
         # 写反了会让上下两只脚的引线都往器件内部走，两条线碰在一起 → 两个网络短路。
         return {numbers[0]: (0.0, 3.81, 270), numbers[1]: (0.0, -3.81, 90)}
-    if kind == "LED":
+    if kind in ("LED", "DIODE", "SW"):
         return {"1": (-3.81, 0.0, 0), "2": (3.81, 0.0, 180)}
     if kind == "CONN":
         count = _conn_count(numbers)
@@ -443,10 +556,12 @@ def _pin_offsets(kind: str, numbers: list[str], names: dict[str, str] | None = N
 
 def _symbol_size(kind: str, numbers: list[str], names: dict[str, str] | None = None) -> tuple[float, float]:
     """半宽/半高，含引脚长度。排版与避让都用它算包围盒。"""
-    if kind in ("RES", "CAP", "XTAL"):
+    if kind in ("RES", "CAP", "XTAL", "FUSE"):
         return (2.032, 3.81 + 3.81)
-    if kind == "LED":
+    if kind in ("LED", "DIODE"):
         return (3.81, 1.27)
+    if kind == "SW":
+        return (3.81, 2.54)
     if kind == "CONN":
         count = _conn_count(numbers)
         return (2.54 + 2 * PIN_LEN + 2.54, max(_snap((count - 1) * 2.54 / 2 + 2.54), 3.81) + PIN_LEN)
@@ -659,14 +774,17 @@ def _body_rect(kind: str, cx: float, cy: float,
     缩不回图形本体。本体检查是为了拦"导线从电容极板/晶振符号中间穿过去"
     这种电气正确但读图误导的画法（晶振簇的 XTAL1 干线就踩过）。
     """
-    if kind == "RES":
+    if kind == "RES" or kind == "FUSE":
         return (cx - 1.016, cy - 2.54, cx + 1.016, cy + 2.54)
     if kind == "CAP":
         return (cx - 2.032, cy - 0.762, cx + 2.032, cy + 0.762)
     if kind == "XTAL":
         return (cx - 2.54, cy - 1.778, cx + 2.54, cy + 1.778)
-    if kind == "LED":
+    if kind in ("LED", "DIODE"):
         return (cx - 1.524, cy - 1.524, cx + 1.524, cy + 1.524)
+    if kind == "SW":
+        # 斜置刀片最高到 +1.778，比 LED 的本体大一圈
+        return (cx - 2.159, cy - 2.159, cx + 2.159, cy + 2.159)
     if kind == "CONN":
         count = _conn_count(numbers)
         hh = max(_snap((count - 1) * 2.54 / 2 + 2.54), 3.81)
@@ -934,7 +1052,7 @@ def build(bom: dict, netlist: dict, meta: dict | None = None) -> str:
     lib_cache: dict[str, str] = {}
 
     def lib_name_for(kind: str, numbers: list[str], names: dict[str, str], value: str) -> str:
-        if kind in ("RES", "CAP", "XTAL", "LED"):
+        if kind in ("RES", "CAP", "XTAL", "LED", "DIODE", "SW", "FUSE"):
             name = kind
             if name not in lib_cache:
                 factory = {
@@ -942,6 +1060,9 @@ def build(bom: dict, netlist: dict, meta: dict | None = None) -> str:
                     "CAP": lambda n: _sym_capacitor(n),
                     "XTAL": lambda n: _sym_crystal(n),
                     "LED": lambda n: _sym_led(n),
+                    "DIODE": lambda n: _sym_diode(n),
+                    "SW": lambda n: _sym_switch(n),
+                    "FUSE": lambda n: _sym_fuse(n),
                 }[kind]
                 lib_defs.append(factory(f"pcbagent:{name}"))
                 lib_cache[name] = f"pcbagent:{name}"
@@ -985,6 +1106,13 @@ def build(bom: dict, netlist: dict, meta: dict | None = None) -> str:
             val_y = cy + 1.27
             justify = " (justify left)"
 
+        # MPN（厂商料号）跟着 BOM 走到符号属性里：在 KiCad 里选中器件就能看到
+        # 采购料号，导出 BOM 时也不丢——工业交付里"图上可查料号"是基本要求
+        mpn_prop = ""
+        if (item.get("mpn") or "").strip():
+            mpn_prop = (f'\n    (property "MPN" "{item["mpn"]}" '
+                        f'(at {_n(cx)} {_n(cy)} 0)\n'
+                        '      (effects (font (size 1.27 1.27)) hide))')
         body.append(
             f"""  (symbol (lib_id "{lib_id}") (at {_n(cx)} {_n(cy)} 0) (unit 1)
     (exclude_from_sim no) (in_bom yes) (on_board yes) (dnp no)
@@ -996,7 +1124,7 @@ def build(bom: dict, netlist: dict, meta: dict | None = None) -> str:
     (property "Footprint" "{item.get('footprint', '')}" (at {_n(cx)} {_n(cy)} 0)
       (effects (font (size 1.27 1.27)) hide))
     (property "Datasheet" "~" (at {_n(cx)} {_n(cy)} 0)
-      (effects (font (size 1.27 1.27)) hide))
+      (effects (font (size 1.27 1.27)) hide)){mpn_prop}
 {chr(10).join(f'    (pin "{num}" (uuid "{_uid("pin", ref, num)}"))' for num in numbers)}
     (instances
       (project "{project}"
@@ -1038,9 +1166,11 @@ def build(bom: dict, netlist: dict, meta: dict | None = None) -> str:
     flg_seq = 0
     flag_pts: list[tuple[float, float]] = []  # 已放旗子的位置（跨网络避让）
 
-    # 先布"器件少、跨距短"的网：它们的走线选择余地最小，越晚布越容易被别人占掉通道
+    # 先布"器件少、跨距短"的网：它们的走线选择余地最小，越晚布越容易被别人占掉通道。
+    # 上限 4 脚：工程升级后 EN（上拉+延时电容+复位键）是 4 脚网，再往上失败概率
+    # 快速上升，失败的网自动退回标签，不会卡死
     route_order = sorted(
-        (n for n, p in _NET_PINS.items() if 2 <= len(p) <= 3),
+        (n for n, p in _NET_PINS.items() if 2 <= len(p) <= 4),
         key=lambda n: (len(_NET_PINS[n]), n),
     )
 
