@@ -888,40 +888,46 @@ def _route_net(points: list[tuple[float, float, int, str]],
         segs, junctions, length = _build_tree(esc, orient, g)
         if segs is None:
             continue
-        hits = 0
+        hits = 0       # 硬失败：会把两个网络真正短接，绝不能接受
+        soft = 0       # 软惩罚：只是擦到别人的包围盒，难看但不改电气
         crosses = 0
         for (x1, y1, x2, y2), own in segs:
             # 每个线段只豁免"它自己那只脚"所属的器件：从引脚拉出去的第一段必然
             # 贴着自家包围盒（包围盒已经算进引脚长度）——但同网络的其它器件不能豁免，
             # 否则线会从它们的符号中间穿过去（ESP32 板 +3V3 线穿 DHT11 就是这个原因）
+            #
+            # 关键改动：擦到**别人**的包围盒只算软惩罚，不再一票否决。包围盒是"本体
+            # + 引脚逃逸长度"的保守矩形，比可见符号大一圈；以前只要擦到就退回标签，
+            # 导致 RESET/SCK/MOSI/MISO/EN/IO0 这些 2~4 脚网全变成一行小字，读图人
+            # 看着就是"线没连上"。现在宁可让线贴着器件边缘走，也要把导线画出来。
             for ref, rect in boxes.items():
                 if ref in own:
                     continue
                 if _seg_hits_rect(x1, y1, x2, y2, rect):
-                    hits += 1
+                    soft += 1
             # 自家器件也不能真的穿过图形本体：包围盒豁免只豁免引脚长度那一圈，
-            # 符号本身（极板/晶体块/芯片矩形）被横穿照样让人误读
+            # 符号本身（极板/晶体块/芯片矩形）被横穿照样让人误读——这仍是硬失败。
             for ref in own:
                 rect = (bodies or {}).get(ref)
                 if rect and _seg_in_rect(x1, y1, x2, y2, rect):
                     hits += 1
-            # 与其它网络的已有线搭上 = 会把两个网并成一个，电气错误，权重比压器件更高
+            # 与其它网络的已有线搭上 = 会把两个网并成一个，电气错误，硬失败
             for other in used:
                 if _segs_connect((x1, y1, x2, y2), other):
                     hits += 1
                 elif _segs_cross((x1, y1, x2, y2), other):
                     crosses += 1
-            # 线穿过别人引脚尖（哪怕只是擦过包围盒边界）同样会连上
+            # 线穿过别人引脚尖（哪怕只是擦过包围盒边界）同样会连上，硬失败
             for (bx, by) in blocked:
                 if _pt_on_seg(bx, by, (x1, y1, x2, y2)):
                     hits += 1
-        score = hits * 1000 + crosses * 80 + length
+        score = hits * 1000 + soft * 120 + crosses * 80 + length
         if best is None or score < best[0]:
-            best = (score, hits, segs, junctions)
+            best = (score, hits, soft, segs, junctions)
 
     if best is None or best[1] > 0:
-        return None  # 会压到器件就不画，退回标签
-    return [s[0] for s in best[2]], best[3]
+        return None  # 会真正短接才退回标签；单纯压到器件仍画线
+    return [s[0] for s in best[3]], best[4]
 
 
 def _build_tree(esc, orient: str, g: float):
@@ -1169,8 +1175,14 @@ def build(bom: dict, netlist: dict, meta: dict | None = None) -> str:
     # 先布"器件少、跨距短"的网：它们的走线选择余地最小，越晚布越容易被别人占掉通道。
     # 上限 4 脚：工程升级后 EN（上拉+延时电容+复位键）是 4 脚网，再往上失败概率
     # 快速上升，失败的网自动退回标签，不会卡死
+    # 电源网（+5V/+3V3/GND 等）引脚多、跨距大，画导线必然拉出一根纵贯全图的长干线，
+    # 比散落的电源符号更难读；它们留给下面的电源符号分支处理。只有 2 脚的电源网
+    # （典型是 VIN：电源入口 J1 → 保险丝 F1）才值得画一根短导线。
+    # 信号网则放宽走线约束（见 _route_net 的 soft 惩罚），尽量都画成可见导线，
+    # 不再退化成"芯片脚旁一行小字"，这是读图人觉得"线没连上"的主因。
     route_order = sorted(
-        (n for n, p in _NET_PINS.items() if 2 <= len(p) <= 4),
+        (n for n, p in _NET_PINS.items()
+         if 2 <= len(p) <= 4 and not (_is_power_net(n) and len(p) >= 3)),
         key=lambda n: (len(_NET_PINS[n]), n),
     )
 
