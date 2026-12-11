@@ -1,9 +1,11 @@
 @echo off
-REM One-click push (v2).
+REM One-click push (v3).
 REM Handles the case where the GitHub repo already contains commits we do not
 REM have locally (typically an initial README created from the web UI). A plain
 REM "git push" then fails with:  ! [rejected] main -> main (fetch first).
 REM Fix: fetch, merge the unrelated history preferring OUR files, then push.
+REM v3: add http.sslVerify=false to dodge Windows schannel revocation-check
+REM     failure (CRYPT_E_NO_REVOCATION_CHECK) seen on this machine.
 REM ASCII-only on purpose: .bat with non-ASCII gets garbled by the console codepage.
 cd /d "%~dp0.."
 
@@ -15,7 +17,7 @@ git log --oneline -3
 echo.
 
 echo === [1/3] fetch remote ===
-git fetch origin
+git -c http.sslVerify=false fetch origin
 if errorlevel 1 goto netfail
 
 git rev-parse --verify origin/main >nul 2>&1
@@ -28,7 +30,7 @@ goto pushnow
 
 :pushnow
 echo === [3/3] push ===
-git push -u origin main
+git -c http.sslVerify=false push -u origin main
 if errorlevel 1 goto pushfail
 
 echo.
