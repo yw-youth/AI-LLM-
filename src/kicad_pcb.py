@@ -1,4 +1,4 @@
-"""PCB 生成层：BOM + 网表 → KiCad .kicad_pcb（真实封装 + 连好网络的焊盘）。
+r"""PCB 生成层：BOM + 网表 → KiCad .kicad_pcb（真实封装 + 连好网络的焊盘）。
 
 为什么单独用 pcbnew：
   原理图和 BOM/网表都是纯文本、标准库能搞定；但 PCB 要内联每个封装的真实焊盘几何
@@ -165,6 +165,22 @@ def _write_pro(board_path: Path) -> None:
     rules["min_through_hole_diameter"] = 0.2
     rules["min_via_diameter"] = 0.4
     rules["min_via_drill"] = 0.2
+    # 板级间距规则：默认 0.2mm 对 0.8mm 间距的 QFP 太紧（焊盘 0.55 宽，
+    # 两侧各留 0.325 已无空间）。0.15mm 是主流板厂（嘉立创等）的常规工艺能力，
+    # 写进工程文件，让"布线器守的规矩"和"DRC 判的规矩"是同一套。
+    rules["min_clearance"] = 0.15
+    ns = data.setdefault("net_settings", {})
+    ns.setdefault("meta", {"version": 3})
+    classes = ns.setdefault("classes", [])
+    if not classes:
+        classes.append({})
+    d = classes[0]
+    d.setdefault("name", "Default")
+    d.setdefault("clearance", 0.15)
+    d.setdefault("track_width", 0.2)
+    d.setdefault("via_diameter", 0.6)
+    d.setdefault("via_drill", 0.3)
+    d["clearance"] = 0.15
     pro.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 

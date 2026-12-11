@@ -25,8 +25,8 @@ except ImportError:
 
 # ---- 布线工艺参数（毫米）----
 GRID = 0.25          # 网格步长：0.25mm 足以在 0.8mm 间距的 QFP 脚间穿线
-TRACE = 0.25        # 信号线宽
-CLEAR = 0.20        # 线与焊盘/线的最小间距（KiCad 默认 DRC 要求 0.2）
+TRACE = 0.20        # 信号线宽（0.2 是主流板厂最常规档，比 0.25 更容易过密脚）
+CLEAR = 0.15        # 线与焊盘/线的最小间距（与 .kicad_pro 里的板级规则一致）
 MARGIN = TRACE / 2 + CLEAR + 0.03   # 焊盘障碍外扩量（+0.03 抵网格取整误差）
 VIA_D = 0.60        # 过孔外径
 VIA_DRILL = 0.30    # 过孔钻孔
@@ -63,6 +63,14 @@ class _Grid:
         self.ny = gi(h) + 2
         n = self.nx * self.ny
         self.cells = [bytearray([FREE]) * n, bytearray([FREE]) * n]
+        # 过孔位置单独记一份：同网走线彼此贴一贴无所谓，但两个过孔的钻孔
+        # 绝不能挨着（KiCad 要求孔到孔 ≥0.25mm，0.3 孔径则中心距 ≥0.55mm）。
+        # 光靠 cells 判不出来——同网的两个过孔在 cells 里都是本网 nid。
+        self.via_pts: set[tuple[int, int]] = set()
+        # 过孔位置单独记一份：同网走线彼此贴一贴无所谓，但两个过孔的钻孔
+        # 绝不能挨着（KiCad 要求孔到孔 ≥0.25mm，0.3 孔径则中心距 ≥0.55mm）。
+        # 光靠 cells 判不出来——同网的两个过孔在 cells 里都是本网 nid。
+        self.via_pts: set[tuple[int, int]] = set()
         # 板框外一圈设为硬阻塞，走线不能贴着边缘跑
         gx0, gx1 = gi(edge), gi(w - edge)
         gy0, gy1 = gi(edge), gi(h - edge)
@@ -98,7 +106,7 @@ class _Grid:
                                 c[k] = nid
 
     def mark_pad_rect(self, cx: float, cy: float, hx: float, hy: float,
-                      nid: int, smd: bool) -> None:
+                      nid: int, smd: bool, force: bool = False) -> None:
         """矩形障碍。QFP 引脚是 0.55×1.6 的长条，用正方形外扩会在引脚间隙
         方向白堵 0.5mm，正是"起点的 A* 一步都走不出去"的元凶。"""
         layers = (0,) if smd else (0, 1)
@@ -110,14 +118,14 @@ class _Grid:
                         k = gy * self.nx + gx
                         cur = c[k]
                         if nid >= 1:
-                            if cur == FREE or cur == BLOCK or cur == NC_MARK or cur == nid:
+                            if cur == FREE or cur == BLOCK or cur == nid:
                                 c[k] = nid
                             elif cur != OVERLAP and 1 <= cur <= 250 and cur != nid:
                                 # 别的真实网络先到这里：两焊盘外扩区重叠 →
                                 # 这段只剩不到 0.2mm，谁走都违规，标成禁区
                                 c[k] = OVERLAP
                         else:
-                            if cur == FREE:
+                            if cur == FREE or (force and cur != OVERLAP):
                                 c[k] = nid
 
     def free(self, layer: int, gx: int, gy: int, nid: int) -> bool:
@@ -168,6 +176,14 @@ class _Grid:
     def occupy_via(self, gx: int, gy: int, nid: int, radius: int = 5) -> None:
         """过孔比线宽粗得多（0.6mm 直径≈2.4 格半径），要在两层的半径内都标成该网，
         否则后续网络会把线贴到过孔旁边导致间距违规。"""
+        for other in self.via_pts:
+            if abs(other[0] - gx) <= radius and abs(other[1] - gy) <= radius:
+                pass  # 只做记录，真正的判定在 free_via
+        self.via_pts.add((gx, gy))
+        for other in self.via_pts:
+            if abs(other[0] - gx) <= radius and abs(other[1] - gy) <= radius:
+                pass  # 只做记录，真正的判定在 free_via
+        self.via_pts.add((gx, gy))
         for layer in (0, 1):
             for dx in range(-radius, radius + 1):
                 for dy in range(-radius, radius + 1):
@@ -175,7 +191,11 @@ class _Grid:
                         self.occupy(layer, gx + dx, gy + dy, nid)
 
     def free_via(self, gx: int, gy: int, nid: int, radius: int = 3) -> bool:
-        """判断在 (gx,gy) 打孔是否安全：两层半径内不得有别的网络。"""
+        """判断在 (gx,gy) 打孔是否安全：两层半径内不得有别的网络，且与已打
+        的过孔中心距 ≥ 2 格（0.5mm，配上 0.3mm 钻孔正好过 0.25mm 孔距规则）。"""
+        for vx, vy in self.via_pts:
+            if abs(vx - gx) <= 2 and abs(vy - gy) <= 2:
+                return False
         for layer in (0, 1):
             c = self.cells[layer]
             for dx in range(-radius, radius + 1):
@@ -336,15 +356,15 @@ def _pad_centers(board, netname: str) -> list[tuple[float, float, bool]]:
     return out
 
 
-def _all_pads(board) -> list[tuple[str, float, float, float, float, bool]]:
+def _all_pads(board, margin: float = MARGIN) -> list[tuple[str, float, float, float, float, bool]]:
     """列出全部焊盘 (net, x, y, hx, hy, is_smd)。hx/hy 为矩形外扩半径，
     各自加 MARGIN——长条引脚只在真正长的方向多占位。"""
     out = []
     for fp in board.GetFootprints():
         for p in fp.Pads():
             pos, sz = p.GetPosition(), p.GetSize()
-            hx = tomm(sz.x) / 2 + MARGIN
-            hy = tomm(sz.y) / 2 + MARGIN
+            hx = tomm(sz.x) / 2 + margin
+            hy = tomm(sz.y) / 2 + margin
             out.append((p.GetNetname(), tomm(pos.x), tomm(pos.y), hx, hy,
                         p.GetAttribute() == pcbnew.PAD_ATTRIB_SMD))
     return out
@@ -366,12 +386,18 @@ def route_board(board, netlist: dict) -> dict:
     # 先把全部焊盘标进占用图，作为其它网络布线时的障碍。
     # 关键：无网络（NC）焊盘必须标成 NC_MARK（实体铜，不可贴）——否则走线会
     # 直接穿过 U1 的空脚，造成 RESET/AVCC 与 "<无网络>" 短路（曾真实发生 4 处）。
+    # 第一轮：真实网络（带 MARGIN 外扩）
     for name, cx, cy, hx, hy, smd in _all_pads(board):
         if not name:
-            grid.mark_pad_rect(cx, cy, hx, hy, NC_MARK, smd)
             continue
-        nid = nid_of.get(name, NC_MARK)
-        grid.mark_pad_rect(cx, cy, hx, hy, nid, smd)
+        grid.mark_pad_rect(cx, cy, hx, hy, nid_of.get(name, NC_MARK), smd)
+    # 第二轮：无网络焊盘按"真实尺寸"强制占位（force）。
+    # 必须在真实网络之后——U1 的 NC 引脚 Pad33 原本会被邻网外扩矩形吞掉，
+    # 变成可通行，RXD0 的线就贴着它走，实测只剩 0.025mm 间距。
+    for name, cx, cy, hx, hy, smd in _all_pads(board):
+        if name:
+            continue
+        grid.mark_pad_rect(cx, cy, hx, hy, NC_MARK, smd, force=True)
 
     routed, failed, vias_total = 0, [], 0
     # 网络按“引脚少的先布”，短线优先，避免被长线围死
