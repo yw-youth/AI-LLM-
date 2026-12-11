@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import platform
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -186,6 +188,63 @@ def step_export(log: Log, bom: dict, netlist: dict, out: Path,
     return files
 
 
+def _kicad_python() -> str | None:
+    """找带 pcbnew 的 KiCad python（GUI 用的 D:\python311 没有 pcbnew）。
+
+    返回可执行文件路径；没装 KiCad 返回 None，PCB 步骤静默跳过。
+    """
+    env = os.environ.get("KICAD_PYTHON")
+    cands = [env] if env else []
+    cands += [
+        r"D:\Kicad\bin\python.exe",
+        r"D:\KiCad\bin\python.exe",
+        r"C:\Program Files\KiCad\bin\python.exe",
+    ]
+    for c in cands:
+        if c and Path(c).is_file():
+            return c
+    return None
+
+
+def step_pcb(log: Log, out: Path) -> Path | None:
+    """[6/6 可选] BOM+网表 → PCB。用 KiCad 自带 python 子进程跑 pcbnew。
+
+    best-effort：没装 KiCad 或 PCB 生成失败只记一句，不影响原理图交付——
+    PCB 是加分项，原理图/网表才是基础任务的硬指标。
+    """
+    print("[+1] 生成 PCB         ", end="", flush=True)
+    kpy = _kicad_python()
+    if not kpy:
+        log.ok("跳过（未找到 KiCad python，装 KiCad 后可生成）")
+        return None
+    script = Path(__file__).resolve().parent / "kicad_pcb.py"
+    pcb_out = out / "board.kicad_pcb"
+    cmd = [kpy, str(script),
+           "--bom", str(out / "bom.json"),
+           "--netlist", str(out / "netlist.json"),
+           "--out", str(pcb_out)]
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    try:
+        p = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", env=env, timeout=120)
+    except Exception as exc:  # noqa: BLE001
+        log.fail(f"PCB 子进程异常：{exc}")
+        return None
+    if p.returncode != 0 or not pcb_out.exists():
+        log.fail("PCB 生成失败（不影响原理图）")
+        for line in (p.stderr or p.stdout or "").splitlines()[-3:]:
+            log.info(line)
+        return None
+    stat = ""
+    for line in (p.stdout or "").splitlines():
+        if "封装" in line:
+            stat = line.strip()
+            break
+    log.ok(stat or pcb_out.name)
+    return pcb_out
+
+
 def step_revise(log: Log, bom: dict, instruction: str, live: bool) -> dict:
     print()
     print(f"追问修正：{instruction}")
@@ -227,6 +286,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--analyze-only", action="store_true",
                     help="只输出需求分析，不生成文件（GUI「分析需求」按钮用）")
     ap.add_argument("--out", default="out", help="输出目录（默认 out/）")
+    ap.add_argument("--no-pcb", action="store_true",
+                    help="只出原理图，不生成 PCB（默认会一并生成 PCB）")
     args = ap.parse_args(argv)
 
     spec: dict | None = None
@@ -290,9 +351,14 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     step_export(log, bom, netlist, out, meta)
+    pcb = None
+    if not args.no_pcb:
+        pcb = step_pcb(log, out)
     print()
     print(f"完成。产物在 {out}")
-    print(f"下一步：用 KiCad 打开 {out / 'board.kicad_pro'} 查看原理图。")
+    print(f"  原理图：用 KiCad 打开 {out / 'board.kicad_pro'}")
+    if pcb:
+        print(f"  PCB 图：用 KiCad 打开 {out / 'board.kicad_pcb'}（封装已摆好、网络已分配，走线可自行布线）")
     return 0
 
 

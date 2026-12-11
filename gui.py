@@ -34,6 +34,7 @@ PIPELINE = os.path.join(SRC, "pipeline.py")
 KICAD = os.environ.get("KICAD_EXE", r"D:\Kicad\bin\kicad.exe")
 OUT_DIR = os.path.join(ROOT, "out")
 OUT_PRO = os.path.join(OUT_DIR, "board.kicad_pro")
+OUT_PCB = os.path.join(OUT_DIR, "board.kicad_pcb")
 SPEC_PATH = os.path.join(OUT_DIR, "gui_spec.json")
 
 sys.path.insert(0, SRC)
@@ -88,7 +89,8 @@ class App(tk.Tk):
                      "   再手动选定板型并逐项改参数\n"
                      "② 点「分析需求」先看 AI 理解结果（含板型推断依据），\n"
                      "   确认没问题再生成\n"
-                     "③ 点「生成原理图」，完成后用 KiCad 打开查看\n"
+                     "③ 点「生成原理图+PCB」，一次出原理图和 PCB\n"
+                     "④ 用「打开原理图」「打开PCB图」分别查看\n"
                      "无需 API Key（离线规则模式，断网可用）。\n")
 
     # ---- 界面 ----
@@ -145,11 +147,14 @@ class App(tk.Tk):
         btns.grid(row=7, column=0, columnspan=2, sticky="w", padx=8, pady=(2, 8))
         self.analyze_btn = ttk.Button(btns, text="🔍 分析需求", command=self.on_analyze)
         self.analyze_btn.pack(side="left")
-        self.run_btn = ttk.Button(btns, text="▶ 生成原理图", command=self.on_run)
-        self.run_btn.pack(side="left", padx=8)
-        self.open_btn = ttk.Button(btns, text="用 KiCad 打开结果",
+        self.run_btn = ttk.Button(btns, text="▶ 生成原理图+PCB", command=self.on_run)
+        self.run_btn.pack(side="left", padx=(8, 8))
+        self.open_btn = ttk.Button(btns, text="打开原理图",
                                    command=self.on_open, state="disabled")
         self.open_btn.pack(side="left")
+        self.open_pcb_btn = ttk.Button(btns, text="打开PCB图",
+                                       command=self.on_open_pcb, state="disabled")
+        self.open_pcb_btn.pack(side="left", padx=(8, 0))
 
         # -- 右侧输出 --
         ttk.Label(right, text="需求分析 / 运行输出:").pack(anchor="w")
@@ -243,6 +248,7 @@ class App(tk.Tk):
         self.analyze_btn.configure(state="disabled")
         self.run_btn.configure(state="disabled")
         self.open_btn.configure(state="disabled")
+        self.open_pcb_btn.configure(state="disabled")
         self._append(header)
         threading.Thread(target=self._worker, daemon=True).start()
         self.after(100, self._poll)
@@ -251,7 +257,7 @@ class App(tk.Tk):
         self._dispatch("analyze", "\n=== 需求分析（只解读，不生成文件） ===\n")
 
     def on_run(self) -> None:
-        self._dispatch("run", "\n=== 开始生成 ===\n正在生成，通常 1~3 秒，请稍候……\n")
+        self._dispatch("run", "\n=== 开始生成 ===\n正在生成原理图+PCB，通常 3~5 秒，请稍候……\n")
 
     # ---- 后台与轮询（控件操作只在主线程） ----
 
@@ -273,25 +279,36 @@ class App(tk.Tk):
         self.analyze_btn.configure(state="normal")
         self.run_btn.configure(state="normal")
         if mode == "analyze":
-            self._append("=== 分析完成：确认无误后点「生成原理图」 ===\n")
+            self._append("=== 分析完成：确认无误后点「生成原理图+PCB」 ===\n")
         elif code == 0:
-            self._append("=== 完成！点「用 KiCad 打开结果」查看原理图 ===\n")
+            self._append("=== 完成！可点「打开原理图」或「打开PCB图」查看 ===\n")
             self.open_btn.configure(state="normal")
+            if os.path.exists(OUT_PCB):
+                self.open_pcb_btn.configure(state="normal")
         else:
             self._append("=== 失败：请截图本窗口反馈 ===\n")
             messagebox.showerror("生成失败", "看右侧输出最后一行报错，截图反馈。")
 
     def on_open(self) -> None:
         if not os.path.exists(OUT_PRO):
-            messagebox.showinfo("提示", "还没有生成结果，先点「生成原理图」。")
+            messagebox.showinfo("提示", "还没有生成结果，先点「生成原理图+PCB」。")
             return
+        self._open_kicad(OUT_PRO)
+
+    def on_open_pcb(self) -> None:
+        if not os.path.exists(OUT_PCB):
+            messagebox.showinfo("提示", "还没有 PCB：先点「生成原理图+PCB」，且需本机装了 KiCad。")
+            return
+        self._open_kicad(OUT_PCB)
+
+    def _open_kicad(self, target: str) -> None:
         try:
-            subprocess.Popen([KICAD, OUT_PRO], cwd=ROOT)
+            subprocess.Popen([KICAD, target], cwd=ROOT)
         except OSError:
             messagebox.showwarning(
                 "找不到 KiCad",
                 f"没找到 KiCad（预期位置 {KICAD}）。\n"
-                "请手动打开 KiCad，然后 File → Open Project → 选择\n" + OUT_PRO)
+                "请手动打开 KiCad，然后 File → Open → 选择\n" + target)
 
 
 if __name__ == "__main__":
