@@ -64,11 +64,19 @@ def child_python() -> str:
 
 
 def run_pipeline(args: list[str]) -> tuple[str, int]:
-    """子进程跑一次流水线，返回 (输出文本, 退出码)。"""
+    """子进程跑一次流水线，返回 (输出文本, 退出码)。
+
+    超时给 15 分钟：arduino 板（QFP 密脚）的 A* 布线单块就要 30 秒~3 分钟，
+    原来的 180 秒会把它直接杀掉，GUI 上表现成"某些需求一生成就报错"。
+    """
     cmd = [child_python(), PIPELINE] + args
-    p = subprocess.run(cmd, cwd=ROOT, capture_output=True,
-                       text=True, encoding="utf-8", errors="replace",
-                       env=CHILD_ENV, timeout=180)
+    try:
+        p = subprocess.run(cmd, cwd=ROOT, capture_output=True,
+                           text=True, encoding="utf-8", errors="replace",
+                           env=CHILD_ENV, timeout=900)
+    except subprocess.TimeoutExpired:
+        return ("生成超时（>15 分钟）。多半卡在 PCB 自动布线——\n"
+                "可以先只出原理图（pipeline 加 --no-pcb），PCB 单独再跑。"), 1
     return (p.stdout or "") + (p.stderr or ""), p.returncode
 
 
@@ -155,6 +163,10 @@ class App(tk.Tk):
         self.open_pcb_btn = ttk.Button(btns, text="打开PCB图",
                                        command=self.on_open_pcb, state="disabled")
         self.open_pcb_btn.pack(side="left", padx=(8, 0))
+        # 自检不重新生成，只对已有产物跑 ERC/DRC——演示时想临时查一遍很方便
+        self.check_btn = ttk.Button(btns, text="✔ 自检",
+                                    command=self.on_selfcheck, state="disabled")
+        self.check_btn.pack(side="left", padx=(8, 0))
 
         # -- 右侧输出 --
         ttk.Label(right, text="需求分析 / 运行输出:").pack(anchor="w")
@@ -249,12 +261,25 @@ class App(tk.Tk):
         self.run_btn.configure(state="disabled")
         self.open_btn.configure(state="disabled")
         self.open_pcb_btn.configure(state="disabled")
+        self.check_btn.configure(state="disabled")
         self._append(header)
         threading.Thread(target=self._worker, daemon=True).start()
         self.after(100, self._poll)
 
     def on_analyze(self) -> None:
         self._dispatch("analyze", "\n=== 需求分析（只解读，不生成文件） ===\n")
+
+    def on_selfcheck(self) -> None:
+        if not os.path.exists(OUT_PCB):
+            messagebox.showinfo("提示", "还没有 PCB 可自检：先点「生成原理图+PCB」。")
+            return
+        self._mode = "selfcheck"
+        self.analyze_btn.configure(state="disabled")
+        self.run_btn.configure(state="disabled")
+        self.check_btn.configure(state="disabled")
+        self._append("\n=== 自检（ERC + DRC） ===\n")
+        threading.Thread(target=self._worker, daemon=True).start()
+        self.after(100, self._poll)
 
     def on_run(self) -> None:
         self._dispatch("run", "\n=== 开始生成 ===\n正在生成原理图+PCB，通常 3~5 秒，请稍候……\n")
@@ -263,8 +288,11 @@ class App(tk.Tk):
 
     def _worker(self) -> None:
         try:
-            out, code = run_pipeline(["--spec", SPEC_PATH]
-                                     + (["--analyze-only"] if self._mode == "analyze" else []))
+            if self._mode == "selfcheck":
+                out, code = run_pipeline(["--selfcheck", "--out", OUT_DIR])
+            else:
+                out, code = run_pipeline(["--spec", SPEC_PATH]
+                                         + (["--analyze-only"] if self._mode == "analyze" else []))
         except Exception as exc:
             out, code = f"异常: {exc}", 1
         self._q.put((self._mode, out, code))
@@ -278,16 +306,24 @@ class App(tk.Tk):
         self._append(out + "\n")
         self.analyze_btn.configure(state="normal")
         self.run_btn.configure(state="normal")
-        if mode == "analyze":
+        self.check_btn.configure(state="normal" if os.path.exists(OUT_PCB) else "disabled")
+        if mode == "selfcheck":
+            self._append("=== 自检结束，详情见 out/自检报告.md ===\n")
+        elif mode == "analyze":
             self._append("=== 分析完成：确认无误后点「生成原理图+PCB」 ===\n")
         elif code == 0:
             self._append("=== 完成！可点「打开原理图」或「打开PCB图」查看 ===\n")
             self.open_btn.configure(state="normal")
             if os.path.exists(OUT_PCB):
                 self.open_pcb_btn.configure(state="normal")
+            self.check_btn.configure(state="normal" if os.path.exists(OUT_PCB) else "disabled")
         else:
-            self._append("=== 失败：请截图本窗口反馈 ===\n")
-            messagebox.showerror("生成失败", "看右侧输出最后一行报错，截图反馈。")
+            self._append("=== 未通过：按上面提示处理后重试 ===\n")
+            messagebox.showwarning("未完成",
+                                   "看右侧最后几行：\n"
+                                   "· 写着「被占用」→ 先关掉 KiCad 里打开的文件\n"
+                                   "· 写着「需求超出范围」→ 换个更具体的需求\n"
+                                   "· 其他 → 截图这段反馈")
 
     def on_open(self) -> None:
         if not os.path.exists(OUT_PRO):

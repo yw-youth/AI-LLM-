@@ -253,7 +253,8 @@ def step_pcb(log: Log, out: Path) -> Path | None:
             [kpy, str(route_script), "--board", str(pcb_out),
              "--netlist", str(out / "netlist.json"), "--out", str(routed)],
             cwd=str(ROOT), capture_output=True, text=True,
-            encoding="utf-8", errors="replace", env=env, timeout=300)
+            encoding="utf-8", errors="replace", env=env,
+            timeout=600)   # 大板 A* 布线可能 3 分钟，留足余量别误杀
     except Exception as exc:  # noqa: BLE001
         log.ok(f"跳过布线（{exc}），打开的是未布线版")
         return pcb_out
@@ -263,15 +264,56 @@ def step_pcb(log: Log, out: Path) -> Path | None:
 
     # 用布线版顶替主文件，GUI/文档只认 board.kicad_pcb 一个路径；
     # 未布线版留成 board_unrouted.kicad_pcb，答辩时可对比展示。
+    # 必须"先复制再覆盖"，不能用 rename：KiCad 正开着 board.kicad_pcb 时
+    # rename 会失败，而那时主文件已经被移走，GUI 就会找不到 PCB 直接报错。
+    import shutil as _sh
     try:
-        (out / "board_unrouted.kicad_pcb").unlink(missing_ok=True)
-        pcb_out.rename(out / "board_unrouted.kicad_pcb")
-        routed.rename(pcb_out)
+        _sh.copy2(pcb_out, out / "board_unrouted.kicad_pcb")
+        _sh.copy2(routed, pcb_out)
+        try:
+            routed.unlink()
+        except OSError:
+            pass
+        # 布线器给 routed 版单独生成过工程文件，名字会残留，一并清掉
+        for junk in ("board_routed.kicad_pro", "board_routed.kicad_prl"):
+            try:
+                (out / junk).unlink(missing_ok=True)
+            except OSError:
+                pass
     except OSError:
+        log.info("主 PCB 文件被占用（KiCad 开着？），保留 board_routed.kicad_pcb 版本")
         return routed
     line = (r.stdout or "").strip().splitlines()
     log.ok(line[-1].replace("布线完成: ", "") if line else "已布线")
     return pcb_out
+
+
+def step_selfcheck(log: Log, out: Path) -> dict:
+    """[+1] 生成后自检：真跑 ERC/DRC，出一份人话报告。
+
+    为什么放在最后而不是提前拦截：validate 只能看网表，ERC/DRC 必须等
+    KiCad 文件落盘才能判。所以这里是"交付前体检"，结论写进 out/自检报告.md，
+    也给 GUI 一行摘要——用户不用会看 KiCad 的英文报告才知道板子行不行。
+    """
+    print("[+1] 自检 ERC/DRC      ", end="", flush=True)
+    import selfcheck
+
+    try:
+        sc = selfcheck.run(out)
+    except Exception as exc:  # noqa: BLE001  自检挂了也不能让生成流程失败
+        log.ok(f"跳过（{exc}）")
+        return {"verdict": "跳过", "headline": "自检异常", "checks": [], "pcb": {}}
+
+    line = selfcheck.summary_line(sc)
+    if sc["verdict"] == "需处理":
+        log.fail(line)
+    else:
+        log.ok(line)
+    for c in sc["checks"]:
+        if c["level"] in ("FAIL", "提示") and c.get("items"):
+            for it in c["items"][:3]:
+                log.info(f"{c['name']}：{it}")
+    return sc
 
 
 def step_revise(log: Log, bom: dict, instruction: str, live: bool) -> dict:
@@ -305,6 +347,33 @@ def step_revise(log: Log, bom: dict, instruction: str, live: bool) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """入口兜底：任何未预料的异常都翻成一句人话，而不是甩 traceback。
+
+    GUI 是 subprocess 调本文件，traceback 弹给用户等于"程序坏了"；
+    实际上九成是文件被占用、需求和器件对不上这类可自行处理的情况。
+    """
+    try:
+        return _main(argv)
+    except KeyboardInterrupt:
+        print()
+        print("已中断。")
+        return 130
+    except Exception as exc:  # noqa: BLE001
+        print()
+        print(f"生成中断：{type(exc).__name__}: {exc}")
+        low = str(exc).lower()
+        if "permission" in low or "being used" in low or "占用" in str(exc):
+            print("  原因：输出文件正被 KiCad / WPS 打开，无法覆盖。")
+            print("  做法：把 KiCad 里打开的板子关掉，再点一次生成。")
+        elif "no such file" in low or "filenotfound" in low:
+            print("  原因：缺文件（多半是 out/ 被清空或参数路径不对）。")
+            print("  做法：删掉 out 目录重跑一次；还不行就截图反馈。")
+        else:
+            print("  做法：截图本窗口最后几行反馈；产物目录 out/ 里已有文件不会丢。")
+        return 1
+
+
+def _main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="自然语言 → BOM → 网表 → KiCad")
     ap.add_argument("requirement", nargs="?", default="",
                     help="一句话需求，例如：帮我设计一块 Arduino 最小系统板")
@@ -317,6 +386,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", default="out", help="输出目录（默认 out/）")
     ap.add_argument("--no-pcb", action="store_true",
                     help="只出原理图，不生成 PCB（默认会一并生成 PCB）")
+    ap.add_argument("--selfcheck", action="store_true",
+                    help="只对已有产物跑自检（ERC/DRC），不重新生成")
     args = ap.parse_args(argv)
 
     spec: dict | None = None
@@ -331,14 +402,28 @@ def main(argv: list[str] | None = None) -> int:
         if not args.requirement:
             args.requirement = f"{head} {text}".strip() or design.BOARD_SENTENCE["arduino"]
 
-    if not args.requirement:
-        ap.error("缺少需求：给一句话，或用 --spec 提供需求单")
-
     out = Path(args.out)
     if not out.is_absolute():
         out = ROOT / out
-
     log = Log()
+
+    if args.selfcheck:
+        # GUI「自检」按钮走这里：产物已经有了，只跑体检，不碰任何文件
+        sc = step_selfcheck(log, out)
+        print()
+        for c in sc["checks"]:
+            print(f"  {c['name']}：{c['level']} — {c['detail']}")
+            for it in c.get("items", [])[:4]:
+                print(f"      · {it}")
+        print()
+        print(f"结论：{sc['verdict']} — {sc['headline']}")
+        if sc.get("report"):
+            print(f"报告：{sc['report']}")
+        return 0 if sc["verdict"] != "需处理" else 1
+
+    if not args.requirement:
+        ap.error("缺少需求：给一句话，或用 --spec 提供需求单")
+
     print(f"需求：{args.requirement}")
     mode = "真实模型（--live）" if args.live else "mock 规则模型（零额度，断网可跑）"
     print(f"模式：{mode}")
@@ -383,11 +468,14 @@ def main(argv: list[str] | None = None) -> int:
     pcb = None
     if not args.no_pcb:
         pcb = step_pcb(log, out)
+    step_selfcheck(log, out)
     print()
     print(f"完成。产物在 {out}")
     print(f"  原理图：用 KiCad 打开 {out / 'board.kicad_pro'}")
     if pcb:
-        print(f"  PCB 图：用 KiCad 打开 {out / 'board.kicad_pcb'}（封装已摆好、网络已分配，走线可自行布线）")
+        print(f"  PCB 图：用 KiCad 打开 {out / 'board.kicad_pcb'}"
+              "（封装已摆好、网络已分配、铜线已自动布）")
+    print(f"  自检报告：{out / '自检报告.md'}")
     return 0
 
 
