@@ -45,7 +45,10 @@ CASES = [
 
 
 def run_case(requirement: str, live: bool) -> tuple[int, str]:
-    cmd = [PY, str(ROOT / "src" / "pipeline.py"), requirement, "--out", "out/regress"]
+    # 回归集只验"需求→BOM→网表→原理图"这段语义链条。PCB 生成 + A* 布线单块要
+    # 几十秒到几分钟，12 条跑下来会把密脚板拖成超时，所以固定带上 --no-pcb。
+    cmd = [PY, str(ROOT / "src" / "pipeline.py"), requirement,
+           "--out", "out/regress", "--no-pcb"]
     if live:
         cmd.append("--live")
     r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")

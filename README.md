@@ -191,8 +191,10 @@ pcb-agent/
 │   ├── 04-答辩5分钟提纲.md
 │   ├── 05-Git留痕规范.md
 │   ├── 06-失败案例.md          # 10 个真实案例：现象/定位/根因/修法/教训
-│   ├── 07-设计报告初稿.md      # 报告正文初稿，数字全部来自真实运行结果
+│   ├── 07-设计报告初稿.md      # 早期初稿（保留过程）
 │   ├── 08-演示视频脚本.md      # 3–5 分钟录屏脚本：分镜、旁白、命令清单、翻车点
+│   ├── 设计报告.md             # 【正式版】需求分析/架构/Prompt/实验结果，含 PCB 与自检
+│   ├── 设计报告.docx           # 正式版 Word（由 build_report_docx.py 从 .md 生成）
 │   └── deck/                   # 答辩 PPT（10 页）与生成脚本，可一条命令重建
 └── out/                    # 运行产物（已被 .gitignore 忽略）
 ```
@@ -203,7 +205,7 @@ pcb-agent/
 |---|---|---|
 | 基础功能 | 40 | 五步走全部跑通：环境 → BOM → 连接关系 → KiCad 原理图 → 追问修正 |
 | 进阶挑战 | 20 | 已实现「DRC 检查闭环」：`src/loop.py` + `scripts/demo_loop.py`，5 场景全通过 |
-| 设计报告 | 20 | 初稿已成：`docs/07-设计报告初稿.md`（⏳ 项等 --live 数据回填） |
+| 设计报告 | 20 | 正式版：`docs/设计报告.md` / `.docx`（需求分析 · Agent 架构 · Prompt 设计 · 实验结果） |
 | 答辩演示 | 10 | 成品：`docs/deck/答辩PPT.pptx`（10 页 / 5 分钟）；本地重建跑 `python docs/deck/build_ppt.py` |
 | 过程表现 | 10 | 每周 `python scripts/checkin.py` 一条 commit，见 `PROGRESS.md` |
 
