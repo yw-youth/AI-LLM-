@@ -242,6 +242,35 @@ def step_pcb(log: Log, out: Path) -> Path | None:
             stat = line.strip()
             break
     log.ok(stat or pcb_out.name)
+
+    # 只摆封装不分网时，KiCad 里满屏飞线（ratsnest），看着像"没连上"。
+    # 所以紧接着跑自动布线，把飞线换成真铜线；布线失败不影响布局版交付。
+    print("[+1] 自动布线          ", end="", flush=True)
+    route_script = Path(__file__).resolve().parent / "kicad_route.py"
+    routed = out / "board_routed.kicad_pcb"
+    try:
+        r = subprocess.run(
+            [kpy, str(route_script), "--board", str(pcb_out),
+             "--netlist", str(out / "netlist.json"), "--out", str(routed)],
+            cwd=str(ROOT), capture_output=True, text=True,
+            encoding="utf-8", errors="replace", env=env, timeout=300)
+    except Exception as exc:  # noqa: BLE001
+        log.ok(f"跳过布线（{exc}），打开的是未布线版")
+        return pcb_out
+    if r.returncode != 0 or not routed.exists():
+        log.ok("跳过布线，打开的是未布线版")
+        return pcb_out
+
+    # 用布线版顶替主文件，GUI/文档只认 board.kicad_pcb 一个路径；
+    # 未布线版留成 board_unrouted.kicad_pcb，答辩时可对比展示。
+    try:
+        (out / "board_unrouted.kicad_pcb").unlink(missing_ok=True)
+        pcb_out.rename(out / "board_unrouted.kicad_pcb")
+        routed.rename(pcb_out)
+    except OSError:
+        return routed
+    line = (r.stdout or "").strip().splitlines()
+    log.ok(line[-1].replace("布线完成: ", "") if line else "已布线")
     return pcb_out
 
 
