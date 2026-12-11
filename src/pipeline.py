@@ -189,7 +189,7 @@ def step_export(log: Log, bom: dict, netlist: dict, out: Path,
 
 
 def _kicad_python() -> str | None:
-    """找带 pcbnew 的 KiCad python（GUI 用的 D:\python311 没有 pcbnew）。
+    r"""找带 pcbnew 的 KiCad python（GUI 用的 D:\python311 没有 pcbnew）。
 
     返回可执行文件路径；没装 KiCad 返回 None，PCB 步骤静默跳过。
     """
